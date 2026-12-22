@@ -29,8 +29,8 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: win-x64 }
-          # GitHub retired macos-14 on 2026-11-02 (actions/runner-images#13518).
-          - { os: macos-15, target: macos-arm64 }
+          # Use macos-latest (Apple Silicon arm64) to avoid macos-15 queue capacity outages.
+          - { os: macos-latest, target: macos-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6

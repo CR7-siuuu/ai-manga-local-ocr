@@ -1,0 +1,91 @@
+name: Build and release companion
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      - run: ruff check app tests benchmarks packaging
+      - run: pytest -m "not e2e" -v
+
+  build:
+    needs: lint-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: win-x64 }
+          # GitHub retired macos-14 on 2026-11-02 (actions/runner-images#13518).
+          - { os: macos-15, target: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev,packaging]"
+      - run: pytest -m "not e2e" -v
+      - run: python packaging/build.py --target ${{ matrix.target }}
+      - name: Check extracted binary without downloading models
+        run: python packaging/smoke_test_frozen.py --target ${{ matrix.target }} --port 18499 --skip-model-init
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-${{ matrix.target }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/*-${{ matrix.target }}.zip
+            dist/*-${{ matrix.target }}.zip.sha256
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: companion-*
+          merge-multiple: true
+          path: dist
+      - name: Verify both archives and assemble checksums
+        working-directory: dist
+        run: |
+          cat *-win-x64.zip.sha256 *-macos-arm64.zip.sha256 > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/SHA256SUMS.txt
+          body: |
+            ## AI Manga Local OCR
+            1. Download the Windows x64 or macOS Apple Silicon ZIP. Check its SHA-256 against the matching .sha256 file or SHA256SUMS.txt.
+            2. Extract the entire folder. Open ai-manga-local-ocr.exe on Windows or ai-manga-local-ocr.app on macOS.
+            3. Allow the first model download (~180 MB). When the tray or menu bar dot turns green, enable Local OCR in the extension.
+
+            These builds are not publisher-signed or notarized. Continue only if you trust the release and verified the hash.
+            - Windows SmartScreen — Windows의 PC 보호 → 추가 정보 → 실행 (More info → Run anyway).
+            - macOS Gatekeeper — Try opening the app once, then System Settings → Privacy & Security → Open Anyway and confirm.
+            - Stop if the OS reports malware, damage, or a policy block. Do not turn off system protection.
+
+            [한국어 설치 안내 및 기기 설정](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md)

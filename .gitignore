@@ -28,6 +28,12 @@ weights/
 *.gguf
 *.safetensors
 
+# Generated fixtures, overlays, benchmark reports and local test logs
+/benchmarks/samples/
+/benchmarks/output/
+/config.json
+/server.log*
+
 # Environment & IDE
 .env
 .env.*

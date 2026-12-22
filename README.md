@@ -19,7 +19,10 @@
   - **무료·노글카 기본 모드:** 로컬 OCR + Chrome 내장 온디바이스 `Translator API`
   - **하이브리드 모드:** 로컬 OCR + Gemini API (텍스트 전용 — 저비용 & 이미지 검열 회피)
   - **고급 로컬 모드:** 로컬 OCR + OpenAI 호환 로컬 LLM (`Ollama` / `LM Studio`)
-- **기존 오버레이 100% 호환:** `0~1000` 정규화 좌표(`box_2d`)를 반환해 확장 프로그램의 기존 블러·텍스트 렌더링 로직 그대로 활용
+- **배경 동화 렌더링 (Adaptive Background Blend):**
+  - 말풍선·배경 유형을 자동 판별해 단색은 배경색 채우기 + 페더링, 복잡 배경은 **4변 도트/그라데이션 보간 또는 OpenCV 경량 비-AI 인페인팅(`cv2.inpaint`)** 적용
+  - **지우개 레이어(원본 영역) / 번역 텍스트 레이어(유연 크기 + 외곽선)** 분리로 배경 훼손 최소화
+- **기존 오버레이 100% 호환:** `0~1000` 정규화 좌표(`box_2d`)와 배경 메타데이터(`bg_type`, `bg_color`, `text_color`, 선택적 `bg_patch_base64`) 반환
 
 ---
 
@@ -30,7 +33,7 @@
 | Method | Endpoint | 설명 |
 | :--- | :--- | :--- |
 | `GET` | `/health` | 서버 실행 상태, 추론 디바이스, 모델 준비 여부 및 지원 언어 확인 |
-| `POST` | `/ocr` | Base64 이미지를 받아 정규화 좌표(`box_2d: [ymin, xmin, ymax, xmax]`)와 원문 텍스트 반환 |
+| `POST` | `/ocr` | Base64 이미지를 받아 정규화 좌표(`box_2d`), 원문 텍스트, 배경 동화 메타데이터/패치 반환 |
 
 자세한 요청/응답 스키마와 단계별 로드맵은 [docs/PLAN.md](./docs/PLAN.md)에 정리되어 있습니다.
 
@@ -38,9 +41,9 @@
 
 ## 로드맵
 
-- [x] 전체 아키텍처 및 API 명세 기획 ([docs/PLAN.md](./docs/PLAN.md))
-- [ ] **Phase 1:** 로컬 경량 OCR `FastAPI` 서버 MVP 구현 (`/health`, `/ocr`)
-- [ ] **Phase 2:** 크롬 확장 프로그램 연동 (`optional_host_permissions` + `Chrome Translator API`)
+- [x] 전체 아키텍처, API 명세 및 배경 동화 렌더링 기획 ([docs/PLAN.md](./docs/PLAN.md))
+- [ ] **Phase 1:** 로컬 경량 OCR `FastAPI` 서버 MVP 구현 (`/health`, `/ocr`, `bg_blender.py`)
+- [ ] **Phase 2:** 크롬 확장 프로그램 연동 (`optional_host_permissions` + `Chrome Translator API` + 배경 동화 2-레이어 렌더링)
 - [ ] **Phase 3:** 하이브리드 번역(Gemini 텍스트 전용) 및 OpenAI 호환 로컬 LLM 연동
 - [ ] **Phase 4:** 최초 실행 시 모델 자동 다운로드, 시스템 트레이 UI, GitHub Actions 자동 빌드/릴리즈
 

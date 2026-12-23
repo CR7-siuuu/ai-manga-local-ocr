@@ -124,32 +124,112 @@ def get_hardware_profile() -> dict:
         return _detect_hardware().copy()
 
 
-# The 3B Qwen2.5 tag carries a separate license from its 7B and 14B siblings.
+# Display name, advisory download size in GB, license, stable profile key, English pros and cons.
 _MODELS = {
-    "qwen2.5:3b": ("Qwen2.5 3B", 1.9, "Qwen Research License"),
-    "gemma3:4b": ("Gemma 3 4B", 3.3, "Gemma Terms"),
-    "qwen2.5:7b": ("Qwen2.5 7B", 4.7, "Apache-2.0"),
-    "qwen3:8b": ("Qwen3 8B", 5.2, "Apache-2.0"),
-    "qwen2.5:14b": ("Qwen2.5 14B", 9.0, "Apache-2.0"),
-    "gemma3:12b": ("Gemma 3 12B", 8.1, "Gemma Terms"),
-    "gemma3:27b": ("Gemma 3 27B", 17.0, "Gemma Terms"),
-    "qwen3:14b": ("Qwen3 14B", 9.3, "Apache-2.0"),
+    "qwen3.5:2b": (
+        "Qwen 3.5 2B",
+        2.7,
+        "Apache-2.0",
+        "qwen35_2b",
+        "Lightest and fastest for low-memory PCs; clean JSON output",
+        "Simpler nuance on long or expressive manga dialogue",
+    ),
+    "qwen3.5:4b": (
+        "Qwen 3.5 4B",
+        3.3,
+        "Apache-2.0",
+        "qwen35_4b",
+        "Strong JP/KR/ZH dialogue and reliable JSON batching in 3.3 GB",
+        "Can feel slow on PCs under 8 GB RAM without a GPU",
+    ),
+    "translategemma:4b": (
+        "TranslateGemma 4B",
+        3.3,
+        "Gemma Terms",
+        "translategemma_4b",
+        "Dedicated 55-language translation model; faithful and concise",
+        "Requires Gemma Terms acceptance; translates bubble by bubble",
+    ),
+    "qwen3.5:9b": (
+        "Qwen 3.5 9B",
+        6.6,
+        "Apache-2.0",
+        "qwen35_9b",
+        "Top CJK slang, tone and page-context accuracy with fast speed",
+        "Tight fit on 8 GB GPUs when other apps are open",
+    ),
+    "gemma4:e4b": (
+        "Gemma 4 E4B",
+        6.6,
+        "Apache-2.0",
+        "gemma4_e4b",
+        "Natural phrasing across 15 languages; Apache-2.0 1-click install",
+        "Slightly weaker on Japanese/Korean manga slang than Qwen 3.5 9B",
+    ),
+    "gemma4:12b": (
+        "Gemma 4 12B",
+        7.7,
+        "Apache-2.0",
+        "gemma4_12b",
+        "Natural literary flow and strong balance for 12 GB VRAM GPUs",
+        "Slightly slower per page than Qwen 3.5 9B",
+    ),
+    "translategemma:12b": (
+        "TranslateGemma 12B",
+        8.1,
+        "Gemma Terms",
+        "translategemma_12b",
+        "Dedicated translation specialist with high source fidelity",
+        "Requires Gemma Terms acceptance; translates bubble by bubble",
+    ),
+    "gemma4:26b": (
+        "Gemma 4 26B (MoE)",
+        18.0,
+        "Apache-2.0",
+        "gemma4_26b",
+        "Fast MoE decoding with near-cloud translation quality",
+        "Large 18 GB download; requires 20 GB+ VRAM or 32 GB Mac",
+    ),
+    "qwen3.5:27b": (
+        "Qwen 3.5 27B",
+        17.0,
+        "Apache-2.0",
+        "qwen35_27b",
+        "Flagship JP/KR/ZH nuance and full-page context handling",
+        "Dense 27B model is slower per page than Gemma 4 26B MoE",
+    ),
+    "translategemma:27b": (
+        "TranslateGemma 27B",
+        17.0,
+        "Gemma Terms",
+        "translategemma_27b",
+        "Highest-accuracy dedicated open translation model",
+        "Requires Gemma Terms acceptance; 17 GB and bubble-by-bubble",
+    ),
 }
 PULLABLE_MODELS: frozenset[str] = frozenset(
-    tag for tag, (_, _, license_name) in _MODELS.items() if license_name == "Apache-2.0"
+    tag for tag, (_, _, license_name, *_) in _MODELS.items() if license_name == "Apache-2.0"
 )
 _TIERS = {
-    "low": (("qwen2.5:3b", "light"), ("gemma3:4b", "quality")),
-    "mid": (("qwen2.5:7b", "recommended"), ("qwen3:8b", "quality")),
+    "low": (
+        ("qwen3.5:4b", "recommended"),
+        ("translategemma:4b", "translation"),
+        ("qwen3.5:2b", "light"),
+    ),
+    "mid": (
+        ("qwen3.5:9b", "recommended"),
+        ("gemma4:e4b", "quality"),
+        ("translategemma:4b", "translation"),
+    ),
     "high": (
-        ("qwen2.5:14b", "recommended"),
-        ("gemma3:12b", "quality"),
-        ("qwen2.5:7b", "fast"),
+        ("gemma4:12b", "recommended"),
+        ("qwen3.5:9b", "fast"),
+        ("translategemma:12b", "translation"),
     ),
     "ultra": (
-        ("gemma3:27b", "recommended"),
-        ("qwen2.5:14b", "fast"),
-        ("qwen3:14b", "quality"),
+        ("gemma4:26b", "recommended"),
+        ("qwen3.5:27b", "quality"),
+        ("translategemma:27b", "translation"),
     ),
 }
 
@@ -169,18 +249,22 @@ def recommend_llm_models(hardware: dict) -> dict:
 
     models = []
     for tag, badge in _TIERS[tier]:
-        name, size, license_name = _MODELS[tag]
+        name, size, license_name, profile_key, pros, cons = _MODELS[tag]
+        can_pull = tag in PULLABLE_MODELS
         models.append(
             {
                 "model": tag,
                 "name": name,
                 "size_gb": size,
                 "license": license_name,
-                "terms_notice": license_name != "Apache-2.0",
-                "can_pull": license_name == "Apache-2.0",
+                "terms_notice": not can_pull,
+                "can_pull": can_pull,
                 "pull_command": f"ollama pull {tag}",
                 "url": f"https://ollama.com/library/{tag}",
                 "badge": badge,
+                "profile_key": profile_key,
+                "pros": pros,
+                "cons": cons,
             }
         )
     return {

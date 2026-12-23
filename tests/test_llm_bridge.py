@@ -19,8 +19,8 @@ ORIGIN = "chrome-extension://" + OFFICIAL_ID
 EXTENSION = {"Origin": ORIGIN, "X-MT-Client": CLIENT}
 OLLAMA = "http://127.0.0.1:11434/v1"
 STUDIO = "http://127.0.0.1:1234/v1"
-MODEL = "qwen2.5:14b"
-PULL_MODEL = "qwen2.5:7b"
+MODEL = "gemma4:12b"
+PULL_MODEL = "qwen3.5:9b"
 PROMPT = "private test message こんにちは"
 KEY = "private-test-key"
 PAYLOAD = {
@@ -317,6 +317,8 @@ def test_discovery_parallel_probes_timeout_and_deduplication(client, monkeypatch
     assert data["lmstudio_url"] == "https://lmstudio.ai"
     assert data["hardware"] == bridge.get_hardware_profile()
     assert data["recommendations"] == bridge.recommend_llm_models(data["hardware"])
+    for model in data["recommendations"]["models"]:
+        assert all(model[key].strip() for key in ("profile_key", "pros", "cons"))
     providers = data["providers"]
     assert [p["kind"] for p in providers] == ["ollama", "lmstudio", "custom"]
     assert [p["base_url"] for p in providers] == [OLLAMA, STUDIO, custom]
@@ -435,16 +437,25 @@ def test_pull_validation_precedes_network_access(client, monkeypatch):
 
     monkeypatch.setattr(bridge, "HTTPConnection", unexpected)
     for model in (
-        "gemma3:12b",
+        "translategemma:4b",
+        "translategemma:12b",
+        "translategemma:27b",
         "gemma3:4b",
+        "gemma3:12b",
         "gemma3:27b",
         "qwen2.5:3b",
+        "qwen2.5:7b",
+        "qwen2.5:14b",
+        "qwen3:8b",
+        "qwen3:14b",
         "unknown:latest",
-        "qwen2.5:7b; whoami",
-        "qwen2.5:7b\n",
-        "QWEN2.5:7B",
-        "other/qwen2.5:7b",
+        f"{PULL_MODEL}; whoami",
+        f"{PULL_MODEL}\n",
+        PULL_MODEL.upper(),
+        f"other/{PULL_MODEL}",
     ):
+        with pytest.raises(bridge.PullForbidden):
+            bridge.start_pull(model)
         result = client.post("/llm/pull", headers=EXTENSION, json={"model": model})
         assert result.status_code == 400
         assert result.json() == {

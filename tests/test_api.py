@@ -42,7 +42,7 @@ def test_health_ready(api_client):
     assert body.headers["access-control-allow-origin"] == ORIGIN
     data = body.json()
     assert data["status"] == "ok" and data["models_ready"]
-    assert data["download_progress"] == 1 and data["version"] == "0.1.0"
+    assert data["download_progress"] == 1 and data["version"] == "0.1.1"
     assert data["device"] == "cpu" and "cpu" in data["available_providers"]
     assert data["engines"] == {
         "detector": "paddleocr-det-v4",

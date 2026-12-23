@@ -158,51 +158,94 @@ def test_tier_boundaries(vram, tier):
 
 
 @pytest.mark.parametrize(
-    "vram,expected",
+    "vram,tier,expected",
     [
-        (4, [("qwen2.5:3b", 1.9, "light"), ("gemma3:4b", 3.3, "quality")]),
-        (8, [("qwen2.5:7b", 4.7, "recommended"), ("qwen3:8b", 5.2, "quality")]),
+        (
+            4,
+            "low",
+            [
+                ("qwen3.5:4b", "Qwen 3.5 4B", 3.3, "recommended", "qwen35_4b"),
+                ("translategemma:4b", "TranslateGemma 4B", 3.3, "translation", "translategemma_4b"),
+                ("qwen3.5:2b", "Qwen 3.5 2B", 2.7, "light", "qwen35_2b"),
+            ],
+        ),
+        (
+            8,
+            "mid",
+            [
+                ("qwen3.5:9b", "Qwen 3.5 9B", 6.6, "recommended", "qwen35_9b"),
+                ("gemma4:e4b", "Gemma 4 E4B", 6.6, "quality", "gemma4_e4b"),
+                ("translategemma:4b", "TranslateGemma 4B", 3.3, "translation", "translategemma_4b"),
+            ],
+        ),
         (
             12,
+            "high",
             [
-                ("qwen2.5:14b", 9.0, "recommended"),
-                ("gemma3:12b", 8.1, "quality"),
-                ("qwen2.5:7b", 4.7, "fast"),
+                ("gemma4:12b", "Gemma 4 12B", 7.7, "recommended", "gemma4_12b"),
+                ("qwen3.5:9b", "Qwen 3.5 9B", 6.6, "fast", "qwen35_9b"),
+                (
+                    "translategemma:12b",
+                    "TranslateGemma 12B",
+                    8.1,
+                    "translation",
+                    "translategemma_12b",
+                ),
             ],
         ),
         (
             24,
+            "ultra",
             [
-                ("gemma3:27b", 17.0, "recommended"),
-                ("qwen2.5:14b", 9.0, "fast"),
-                ("qwen3:14b", 9.3, "quality"),
+                ("gemma4:26b", "Gemma 4 26B (MoE)", 18.0, "recommended", "gemma4_26b"),
+                ("qwen3.5:27b", "Qwen 3.5 27B", 17.0, "quality", "qwen35_27b"),
+                (
+                    "translategemma:27b",
+                    "TranslateGemma 27B",
+                    17.0,
+                    "translation",
+                    "translategemma_27b",
+                ),
             ],
         ),
     ],
 )
-def test_recommendation_metadata_and_official_links(vram, expected):
-    models = hw.recommend_llm_models({"vram_gb": vram})["models"]
-    assert [(m["model"], m["size_gb"], m["badge"]) for m in models] == expected
+def test_recommendation_metadata_and_official_links(vram, tier, expected):
+    rec = hw.recommend_llm_models({"vram_gb": vram})
+    assert rec["tier"] == tier
+    models = rec["models"]
+    assert [
+        (m["model"], m["name"], m["size_gb"], m["badge"], m["profile_key"]) for m in models
+    ] == expected
     for item in models:
         tag = item["model"]
-        assert item["name"].strip()
+        assert item["pros"].strip() and item["cons"].strip()
         assert item["url"] == f"https://ollama.com/library/{tag}"
         assert item["pull_command"] == f"ollama pull {tag}"
-        assert item["can_pull"] is (item["license"] == "Apache-2.0")
         assert item["can_pull"] is (tag in hw.PULLABLE_MODELS)
-        if tag.startswith("gemma3:"):
+        if tag.startswith("translategemma:"):
             assert item["license"] == "Gemma Terms" and item["terms_notice"] is True
-        elif tag == "qwen2.5:3b":
-            assert item["license"] == "Qwen Research License" and item["terms_notice"] is True
+            assert item["can_pull"] is False
         else:
             assert item["license"] == "Apache-2.0" and item["terms_notice"] is False
+            assert item["can_pull"] is True
 
 
 def test_pullable_models_only_include_apache_tags():
     assert isinstance(hw.PULLABLE_MODELS, frozenset)
-    assert hw.PULLABLE_MODELS == {"qwen2.5:7b", "qwen3:8b", "qwen2.5:14b", "qwen3:14b"}
     assert hw.PULLABLE_MODELS == {
-        tag for tag, (_, _, license_name) in hw._MODELS.items() if license_name == "Apache-2.0"
+        "qwen3.5:2b",
+        "qwen3.5:4b",
+        "qwen3.5:9b",
+        "qwen3.5:27b",
+        "gemma4:e4b",
+        "gemma4:12b",
+        "gemma4:26b",
+    }
+    assert hw._MODELS.keys() == hw.PULLABLE_MODELS | {
+        "translategemma:4b",
+        "translategemma:12b",
+        "translategemma:27b",
     }
 
 

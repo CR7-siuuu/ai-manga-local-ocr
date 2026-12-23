@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import socket
+import sys
 from contextlib import closing, contextmanager, suppress
 from http.client import HTTPConnection, HTTPException, HTTPResponse
 from threading import Event, Lock, Thread
@@ -303,10 +304,13 @@ def cancel_pull() -> dict:
                     job.sock.shutdown(socket.SHUT_RDWR)
                 # The response's makefile() defers socket.close(). On Windows the
                 # timed read can still be waiting in select() until the handle closes.
-                with suppress(OSError):
-                    handle = job.sock.detach()
-                    if handle != -1:
-                        socket.close(handle)
+                # On POSIX/macOS, closing an fd from another thread can race with
+                # poll() and leave the reader blocked; SHUT_RDWR alone wakes it.
+                if sys.platform == "win32":
+                    with suppress(OSError):
+                        handle = job.sock.detach()
+                        if handle != -1:
+                            socket.close(handle)
         return job.snapshot.copy()
 
 

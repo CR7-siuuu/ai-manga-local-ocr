@@ -16,6 +16,7 @@ class Bubble:
     lines: list[Detection]
     orientation: Orientation
     reading_order: int = 0
+    inclined_paragraph: bool = False
 
     @property
     def score(self) -> float:
@@ -80,6 +81,10 @@ def _adjacent(a: Box, b: Box, gray: np.ndarray) -> bool:
         return continuation and not _border(gray, a, b, False)
 
     thickness = max(a.h, b.h)
+    # A large, tilted callout can span the height of several neighboring
+    # dialogue lines. Their vertical overlap alone does not imply one row.
+    if thickness > 2.4 * min(a.h, b.h) and dx <= 0:
+        return False
     stacked = dx >= 0.45 * min(a.w, b.w) and -dy <= 0.95 * thickness
     same_row = dy >= 0.6 * min(a.h, b.h) and -dx <= 1.1 * thickness
     if stacked:
@@ -87,10 +92,73 @@ def _adjacent(a: Box, b: Box, gray: np.ndarray) -> bool:
     return same_row and not _border(gray, a, b, True)
 
 
+def split_columns(group: Bubble) -> list[Bubble]:
+    """Split persistent gutters between two stacks, never an isolated word gap."""
+    lines = group.lines
+    if group.orientation != "horizontal" or not 4 <= len(lines) <= 70:
+        return [group]
+    height = float(np.median([line.box.h for line in lines]))
+    ordered = sorted(lines, key=lambda line: line.box.x1)
+    # Sweep all possible cuts. A wide line spanning both stacks vetoes a cut.
+    best, boundary = max(4.0, 0.42 * height), None
+    edge = ordered[0].box.x2
+    for i in range(2, len(lines) - 1):
+        edge = max(edge, ordered[i - 1].box.x2)
+        gap = ordered[i].box.x1 - edge
+        if gap < best:
+            continue
+        left, right = ordered[:i], ordered[i:]
+        a, b = (reduce(Box.union, (d.box for d in side)) for side in (left, right))
+        if min(a.y2, b.y2) - max(a.y1, b.y1) < 1.25 * height:
+            continue
+        if min(a.w, b.w) < 1.35 * height:
+            continue
+        if any(np.ptp([d.box.y1 for d in side]) < 0.6 * height for side in (left, right)):
+            continue
+        best, boundary = gap, edge
+    if boundary is None:
+        return _split_offset(group, height)
+    result = []
+    for side in (
+        [d for d in lines if d.box.x2 <= boundary],
+        [d for d in lines if d.box.x1 > boundary],
+    ):
+        box = reduce(Box.union, (d.box for d in side))
+        result.extend(split_columns(Bubble(box, side, "horizontal")))
+    return result
+
+
+def _split_offset(group: Bubble, height: float) -> list[Bubble]:
+    """Two stepped captions can overlap at a corner without sharing a gutter."""
+    centers = np.array([(d.box.x1 + d.box.x2) / 2 for d in group.lines])
+    order = np.argsort(centers)
+    gaps = np.diff(centers[order])
+    i = int(gaps.argmax()) + 1
+    if min(i, len(order) - i) < 2 or gaps[i - 1] < 1.5 * height:
+        return [group]
+    stacks = []
+    for part in (order[:i], order[i:]):
+        # Require two repeated centers, not an indented line or a single word.
+        if np.ptp(centers[part]) > height:
+            return [group]
+        members = sorted((group.lines[k] for k in part), key=lambda d: d.box.y1)
+        box = reduce(Box.union, (d.box for d in members))
+        if box.h < 1.7 * height or box.w < 1.45 * height:
+            return [group]
+        stacks.append(Bubble(box, members, "horizontal"))
+    first, second = sorted(stacks, key=lambda item: item.box.y1)
+    shared = min(first.box.x2, second.box.x2) - max(first.box.x1, second.box.x1)
+    if first.box.y2 - second.box.y1 > 1.2 * height or shared > 0.45 * min(
+        first.box.w, second.box.w
+    ):
+        return [group]
+    return [first, second]
+
+
 def sort_bubbles(bubbles: list[Bubble], direction: Direction, lang: str) -> list[Bubble]:
     vertical = sum(b.orientation == "vertical" for b in bubbles)
     rtl = direction == "rtl" or (
-        direction == "auto" and (lang == "ja" or vertical > len(bubbles) / 2)
+        direction == "auto" and (lang in ("ja", "ar") or vertical > len(bubbles) / 2)
     )
     # A new band starts when there is little vertical overlap with its first bubble.
     bands: list[list[Bubble]] = []
@@ -153,7 +221,11 @@ def merge_detections(
                 if not rows or d.box.y1 > rows[-1][0].box.y1 + rows[-1][0].box.h * 0.5:
                     rows.append([])
                 rows[-1].append(d)
-            lines = [word for row in rows for word in sorted(row, key=lambda d: d.box.x1)]
+            lines = [
+                word
+                for row in rows
+                for word in sorted(row, key=lambda d: d.box.x1, reverse=lang == "ar")
+            ]
         bubbles.append(Bubble(box, lines, "vertical" if vertical else "horizontal"))
     return sort_bubbles(bubbles, direction, lang)
 
@@ -161,7 +233,21 @@ def merge_detections(
 def is_sfx(bubble: Bubble, text: str, confidence: float, complex_bg: bool) -> bool:
     if not complex_bg or len(bubble.lines) != 1:
         return False
-    length = sum(c.isalnum() for c in text)
+    letters = "".join(c for c in text if c.isalnum())
+    length = len(letters)
+    # Short questions and ordinary kana replies can sit directly over art.
+    # Keep the short-effect rule for katakana, emphatic sounds and repetitions.
+    if confidence >= 0.8 and length:
+        if text.rstrip().endswith(("?", "？")):
+            return False
+        if (
+            length >= 2
+            and any("ぁ" <= c <= "ん" for c in letters)
+            and not any("ァ" <= c <= "ン" for c in letters)
+            and len(set(letters)) > 1
+            and not text.rstrip().endswith(("!", "！", "っ", "ー"))
+        ):
+            return False
     box = bubble.box
     extreme = max(box.w, box.h) > 9 * min(box.w, box.h)
     return length <= 3 or (length <= 6 and (confidence < 0.5 or extreme))

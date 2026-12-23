@@ -16,6 +16,10 @@ RAPID = "SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173"
 MOBILE = "ml-resources/RapidOCR/resolve/9e3e86b140e395f7cc8fd546e809def4c7a45ff4"
 MANGA = "onnx-community/manga-ocr-base-ONNX/resolve/f9023406bb2f6b17df67bc4a327c56ecd20611f0"
 TOKENS = "kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741"
+VIETNAMESE = (
+    "dekthedev/PP-OCRv5-mobile-rec-vi-synth-RK3588/resolve/"
+    "6bf8e49a3e20eefc3b1f719b49038d22cba57706"
+)
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,38 @@ COMMON = {
         f"{MOBILE}/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx",
         16631306,
         "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5",
+    ),
+    # Six Latin-script sources share one dictionary and one runtime session.
+    "latin": Asset(
+        f"{MOBILE}/onnx/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile.onnx",
+        7904513,
+        "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a",
+    ),
+    "ru": Asset(
+        f"{MOBILE}/onnx/PP-OCRv5/rec/eslav_PP-OCRv5_rec_mobile.onnx",
+        7911802,
+        "08705d6721849b1347d26187f15a5e362c431963a2a62bfff4feac578c489aab",
+    ),
+    "ar": Asset(
+        f"{MOBILE}/onnx/PP-OCRv4/rec/arabic_PP-OCRv4_rec_mobile.onnx",
+        7685206,
+        "4a9011bef71687bb84288dc86ad2471bd5d37b717ddf672dd156f9e7a5601bac",
+    ),
+    "th": Asset(
+        f"{MOBILE}/onnx/PP-OCRv5/rec/th_PP-OCRv5_rec_mobile.onnx",
+        7915294,
+        "de541dd83161c241ff426f7ecfd602a0ba77d686cf3ab9a6c255ea82fd08006e",
+    ),
+    # The stock Latin alphabet omits Vietnamese tone combinations.
+    "vi": Asset(
+        f"{VIETNAMESE}/ppocrv5_vi_rec.onnx",
+        8068048,
+        "7b024adc9b764447ed81704bf845c84ceb493bdf69b2f0053af2d29c184b84a3",
+    ),
+    "vi_dict": Asset(
+        f"{VIETNAMESE}/vi_dict.txt",
+        2976,
+        "0081e7f08724242c40ca7be750260c158c2431a120db5f7e1bdff8a5afaba76d",
     ),
     "vocab": Asset(
         f"{TOKENS}/vocab.txt",

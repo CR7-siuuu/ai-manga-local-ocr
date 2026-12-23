@@ -1,0 +1,116 @@
+"""Regression lines rendered in Chrome with 50px Arial on a 1000x152 white page.
+Use actual shaped text for Arabic, Thai, combining marks and Turkish dotted I.
+"""
+
+import base64
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from app.model_manager import manifest
+from app.ocr.detector import Box, Detection
+from app.ocr.languages import LATIN, READERS
+from app.ocr.merger import Bubble, merge_detections
+from app.ocr.recognizer_ml import MultilingualRecognizer, script
+from app.schemas import SUPPORTED_LANGUAGES, OCRRequest
+
+CASES = [
+    ("samples-es1", "es", "¿Dónde está la estación?"),
+    ("samples-fr1", "fr", "C'est une belle journée"),
+    ("samples-de0", "de", "Schöne Grüße aus Berlin"),
+    ("samples-pt0", "pt", "Bom dia, coração!"),
+    ("samples-it1", "it", "Dov'è la stazione?"),
+    ("samples-tr0", "tr", "Günaydın dünya"),
+    ("samples-tr1", "tr", "İyi akşamlar"),
+    ("samples-vi1", "vi", "Cảm ơn bạn rất nhiều"),
+    ("samples-ru1", "ru", "Привет, мир!"),
+    ("samples-ar2", "ar", "الساعة 12:30 مساء"),
+    ("samples-th0", "th", "สวัสดีครับ"),
+    ("holdout-ar2", "ar", "أين محطة القطار؟"),
+    ("holdout-tr2", "tr", "Çocuklar dışarı çıktı."),
+]
+
+
+def test_manifest_language_matrix():
+    assert len(SUPPORTED_LANGUAGES) == len(set(SUPPORTED_LANGUAGES)) == 16
+    assert set(SUPPORTED_LANGUAGES) == {"auto", "ja"} | LATIN | (set(READERS) - {"latin"})
+    for precision in ("int8", "fp32"):
+        assets = manifest(precision)
+        assert set(READERS) | {"vi_dict"} <= assets.keys()
+        assert len({a.name for a in assets.values()}) == len(assets)
+    assert OCRRequest(image_base64="x", source_lang="zh").source_lang == "zh"
+
+
+def test_external_dictionary_must_match_output_shape():
+    fake = SimpleNamespace(
+        engine=SimpleNamespace(get_modelmeta=lambda: SimpleNamespace(custom_metadata_map={})),
+        outputs=[SimpleNamespace(shape=[None, None, 4])],
+    )
+    with pytest.raises(ValueError, match="CTC alphabet"):
+        MultilingualRecognizer({"vi": fake}, vietnamese_chars=["ệ"])
+    reader = MultilingualRecognizer({"vi": fake}, vietnamese_chars=["ệ", "ỳ"])
+    assert reader.alphabets["vi"] == ["", "ệ", "ỳ", " "]
+
+
+@pytest.mark.parametrize("lang", sorted(LATIN))
+def test_manual_language_uses_shared_reader_without_forcing_english(lang):
+    model = object.__new__(MultilingualRecognizer)
+    seen = []
+
+    def recognize(image, code):
+        seen.append(code)
+        return "TEST", 0.95
+
+    model._line = recognize
+    b = Box(2, 2, 96, 20)
+    image = np.full((24, 100, 3), 255, np.uint8)
+    assert model.recognize(image, Bubble(b, [Detection(b, 0.95)], "horizontal"), lang) == (
+        "TEST",
+        0.95,
+    )
+    assert seen == ["latin"]
+
+
+def test_arabic_reading_order_and_manual_override():
+    image = np.full((200, 400, 3), 255, np.uint8)
+    raw = [Detection(Box(x, 30, x + 65, 56), 0.99) for x in (20, 106, 275)]
+    right, left = merge_detections(raw, image, "ar")
+    assert right.lines == [raw[2]]
+    assert left.lines == [raw[1], raw[0]]
+    assert merge_detections(raw, image, "ar", "ltr")[0].box == left.box
+
+
+@pytest.mark.parametrize(
+    "text,lang",
+    [
+        ("Hello world", "en"),
+        ("¿Qué tal?", "es"),
+        ("Straße", "de"),
+        ("coração", "pt"),
+        ("شكرا لك", "ar"),
+        ("Как дела", "ru"),
+        ("明天见", "zh-CN"),
+        ("謝謝", "zh-TW"),
+        ("Xin chào Việt Nam", "vi"),
+        ("ภาษาไทย", "th"),
+        ("Günaydın", "tr"),
+    ],
+)
+def test_script_and_diacritics(text, lang):
+    assert script(text) == lang
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("fixture,lang,text", CASES)
+def test_real_extra_languages(client, fixture, lang, text):
+    png = Path(__file__).parent / "fixtures" / "languages" / f"{fixture}.png"
+    image = base64.b64encode(png.read_bytes()).decode()
+    for source in (lang, "auto"):
+        response = client.post("/ocr", json={"source_lang": source, "image_base64": image})
+        assert response.status_code == 200
+        (block,) = response.json()["blocks"]
+        assert block["detected_lang"] == lang
+        assert block["text"] == text
+        assert block["bg_type"] == "solid"

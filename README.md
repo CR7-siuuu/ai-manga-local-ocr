@@ -6,7 +6,7 @@
 
 1. [공식 GitHub Releases](https://github.com/CR7-siuuu/ai-manga-local-ocr/releases)에서 운영체제에 맞는 **ZIP**과 같은 이름의 **`.zip.sha256`** 파일을 받으세요. Windows 64비트는 `win-x64`, Apple Silicon Mac은 `macos-arm64`입니다. `Source code`는 개발자용입니다.
 2. 아래 방법으로 [SHA-256을 확인](#다운로드-확인과-첫-실행-경고)한 뒤 **폴더 전체를 압축 해제**하세요. Windows는 `ai-manga-local-ocr.exe`, Mac은 `ai-manga-local-ocr.app`을 두 번 클릭하세요. Windows의 `_internal` 폴더는 실행 파일과 함께 두세요. Python 설치는 필요 없습니다.
-3. Windows 작업 표시줄 오른쪽의 **숨겨진 아이콘 표시(∧)** 또는 Mac 상단 메뉴 막대에서 보라색 말풍선을 찾으세요. 별도 창은 열리지 않습니다. 첫 실행에 Hugging Face에서 **약 180MB**를 받습니다. 이 시간은 인터넷 속도에 따라 달라집니다.
+3. Windows 작업 표시줄 오른쪽의 **숨겨진 아이콘 표시(∧)** 또는 Mac 상단 메뉴 막대에서 보라색 말풍선을 찾으세요. 별도 창은 열리지 않습니다. 첫 실행에 Hugging Face에서 **약 220MB**를 받습니다. 0.1.1의 기본 모델이 있으면 추가 다운로드는 약 39.5MB입니다.
 4. **초록 점과 Ready**가 보이면 확장 프로그램 팝업에서 **로컬 OCR(Local OCR)**을 켜고 요청된 로컬 연결 권한을 허용하세요. 연결 상태와 원본 언어를 확인하세요. 로컬 OCR 메뉴가 있는 버전의 확장 프로그램이 필요합니다.
 
 | 아이콘 상태 | 할 일 |
@@ -20,6 +20,8 @@ Windows에서는 아이콘을 오른쪽 클릭하고, Mac에서는 클릭하면 
 Windows에서 로그인할 때마다 앱을 실행하려면 트레이 메뉴에서 **Start with Windows**를 체크하세요. 현재 계정에만 적용되며 체크를 해제하면 자동 실행이 꺼집니다. 앱을 다른 폴더로 옮겼다면 새 위치에서 다시 체크하세요.
 
 ## 로컬 LLM으로 번역하기
+
+확장 프로그램 4.0.0에서는 로컬 OCR을 처음 설정할 때 **로컬 LLM**을 권장합니다. **엔진** 탭에서 Ollama 또는 LM Studio에 설치한 모델을 선택하고 저장하세요. 기존에 저장한 번역기와 모델은 유지됩니다. Chrome 내장 번역과 Gemini 텍스트 번역도 선택할 수 있습니다.
 
 [Ollama](https://ollama.com/download) 또는 [LM Studio](https://lmstudio.ai)의 로컬 서버를 실행한 뒤 [로컬 LLM 검색 결과](http://127.0.0.1:18420/llm/discover)를 열면 기본 포트인 11434와 1234에서 서버와 모델 목록을 자동으로 찾습니다. Windows의 전용 그래픽 메모리와 Apple Silicon의 통합 메모리 용량을 기준으로 모델을 추천합니다. 모델은 자동으로 내려받지 않습니다. 설치 전 공식 모델 페이지에서 이용 약관을 확인하세요.
 
@@ -105,7 +107,7 @@ Python 3.12 초기 버전의 pip에서 인증서 검증 오류가 발생하면 `
 
 macOS에서는 `python3.12 -m venv .venv`와 `source .venv/bin/activate` 후 같은 pip 명령을 사용합니다. 패키징이 필요 없으면 `.[dev]`만 설치해도 됩니다.
 
-`python -m app.main`과 `manga-local-ocr`는 항상 터미널 서버로 동작합니다. 종료하려면 `Ctrl+C`를 누릅니다. 트레이는 `python -m app.tray` 또는 `manga-local-ocr-tray`로 실행합니다. 동시에 실행할 때는 포트를 다르게 지정하세요. 첫 실행 시 [고정한 모델과 사전](THIRD_PARTY_LICENSES.md)을 내려받습니다. INT8 구성은 180.6 MB, FP32 구성은 524.8 MB입니다. 매번 크기와 SHA-256을 확인하고 검증한 파일은 오프라인에서 재사용합니다.
+`python -m app.main`과 `manga-local-ocr`는 항상 터미널 서버로 동작합니다. 종료하려면 `Ctrl+C`를 누릅니다. 트레이는 `python -m app.tray` 또는 `manga-local-ocr-tray`로 실행합니다. 동시에 실행할 때는 포트를 다르게 지정하세요. 첫 실행 시 [고정한 모델과 사전](THIRD_PARTY_LICENSES.md)을 내려받습니다. INT8 구성은 220.1 MB, FP32 구성은 564.3 MB입니다. 매번 크기와 SHA-256을 확인하고 검증한 파일은 오프라인에서 재사용합니다.
 
 ```powershell
 python -m app.main --help
@@ -157,7 +159,8 @@ $result.blocks | Select-Object id, text, detected_lang, box_2d, bg_type
 
 - 브리지는 로컬 LLM 응답을 최대 16 MiB까지 읽습니다. 주소가 잘못되면 400(`LOCAL_LLM_INVALID_URL`), 연결 실패·리디렉션·응답 크기 초과 시 502(`LOCAL_LLM_OFFLINE`)를 반환합니다. API 키와 프롬프트는 POST 본문에만 넣으세요.
 - PNG, JPEG, WebP, GIF, BMP를 지원합니다. Base64 필드는 최대 32 MiB, 디코딩한 이미지는 최대 4천만 픽셀입니다. 잘못된 입력은 422, 모델 준비 실패는 503을 반환합니다. 준비 실패 시 로그를 확인하고 서버를 재시작하세요.
-- `source_lang`은 기본 `ja`이며 `en`, `ko`, `zh-CN`, `zh-TW`, `auto`를 지원합니다. `zh`는 간체 모델을 사용합니다. 자동 모드는 세로쓰기와 가나를 일본어로 우선 처리하고 한자만 있는 문구는 중국어로 추정합니다. 언어를 알면 명시하는 편이 좋습니다.
+- `source_lang`은 기본 `ja`이며 `auto`와 15개 원문 언어를 지원합니다. 일본어 `ja`, 한국어 `ko`, 영어 `en`, 중국어 간체 `zh-CN` 및 번체 `zh-TW`, 스페인어 `es`, 프랑스어 `fr`, 독일어 `de`, 포르투갈어 `pt`, 이탈리아어 `it`, 러시아어 `ru`, 아랍어 `ar`, 태국어 `th`, 베트남어 `vi`, 튀르키예어 `tr`입니다. 이전 버전의 `zh` 입력도 간체로 처리합니다.
+- `auto`는 글자 모양과 인식 신뢰도를 비교하고 라틴 문자로 적힌 문구의 언어를 오프라인으로 판별합니다. 짧은 단어, 고유명사, 한자만 있는 문구는 언어 구분이 어려워 원문 언어를 지정하는 편이 좋습니다. 아랍어를 지정하면 기본 읽기 순서는 오른쪽에서 왼쪽입니다.
 - `reading_direction`은 `auto`, `rtl`, `ltr` 중 선택합니다. `merge_boxes`, `skip_sfx`, `include_bg_info`, `include_bg_patch`의 기본값은 모두 `true`입니다. 짧은 대사가 효과음으로 누락되면 `skip_sfx=false`로 후보까지 확인하세요.
 - 응답은 `elapsed_ms`와 읽기 순서로 정렬한 `blocks`입니다. 각 `box_2d`는 원본 페이지 기준 0~1000 정수 `[ymin, xmin, ymax, xmax]`입니다. `confidence`는 탐지·인식 점수의 곱입니다. 단색 배경은 색상만, 복잡한 배경은 선택적으로 글자 획을 지운 WebP 패치를 반환합니다. 큰 글자 뒤의 그림 경계는 부드러워질 수 있습니다.
 - OCR 요청 예시와 전체 필드는 [설계서](docs/PLAN.md)와 실행 중인 [OpenAPI 문서](http://127.0.0.1:18420/docs)에서 확인할 수 있습니다.

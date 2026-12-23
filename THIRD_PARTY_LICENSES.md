@@ -18,10 +18,12 @@ Each linked Hugging Face repository declares **Apache-2.0**. The downloader uses
 | --- | --- | --- |
 | [SWHL/RapidOCR](https://huggingface.co/SWHL/RapidOCR) | [1cfba2e90fc938db55889873735088de210cc173](https://huggingface.co/SWHL/RapidOCR/tree/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4) | `PP-OCRv4/ch_PP-OCRv4_det_infer.onnx` for detection and `PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx` for simplified Chinese and Latin case checks |
 | [ml-resources/RapidOCR](https://huggingface.co/ml-resources/RapidOCR) | [9e3e86b140e395f7cc8fd546e809def4c7a45ff4](https://huggingface.co/ml-resources/RapidOCR/tree/9e3e86b140e395f7cc8fd546e809def4c7a45ff4/onnx) | `onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx`, `onnx/PP-OCRv4/rec/korean_PP-OCRv4_rec_mobile.onnx` and `onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx` for traditional Chinese and multilingual script identification |
+| [ml-resources/RapidOCR](https://huggingface.co/ml-resources/RapidOCR) | Same revision | `onnx/PP-OCRv4/rec/arabic_PP-OCRv4_rec_mobile.onnx` for Arabic. `onnx/PP-OCRv5/rec/` contains the `latin`, `eslav` and `th` mobile recognition graphs for six Latin languages, Russian and Thai. |
+| [dekthedev/PP-OCRv5-mobile-rec-vi-synth-RK3588](https://huggingface.co/dekthedev/PP-OCRv5-mobile-rec-vi-synth-RK3588) | [6bf8e49a3e20eefc3b1f719b49038d22cba57706](https://huggingface.co/dekthedev/PP-OCRv5-mobile-rec-vi-synth-RK3588/tree/6bf8e49a3e20eefc3b1f719b49038d22cba57706) | `ppocrv5_vi_rec.onnx` and `vi_dict.txt` for Vietnamese. Apache-2.0. |
 | [onnx-community/manga-ocr-base-ONNX](https://huggingface.co/onnx-community/manga-ocr-base-ONNX) | [f9023406bb2f6b17df67bc4a327c56ecd20611f0](https://huggingface.co/onnx-community/manga-ocr-base-ONNX/tree/f9023406bb2f6b17df67bc4a327c56ecd20611f0/onnx) | Default `onnx/encoder_model_int8.onnx` and `onnx/decoder_model_int8.onnx`. FP32 uses `onnx/encoder_model.onnx` and `onnx/decoder_model.onnx` |
 | [kha-white/manga-ocr-base](https://huggingface.co/kha-white/manga-ocr-base) | [aa6573bd10b0d446cbf622e29c3e084914df9741](https://huggingface.co/kha-white/manga-ocr-base/tree/aa6573bd10b0d446cbf622e29c3e084914df9741) | `vocab.txt` and `special_tokens_map.json` for both Japanese precision settings |
 
-[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) and [RapidOCR](https://github.com/RapidAI/RapidOCR) provide the original OCR models and ONNX conversions. The ml-resources repository identifies itself as a mirror of RapidAI/RapidOCR on ModelScope. The CTC alphabets are embedded in the ONNX metadata. [manga-ocr](https://github.com/kha-white/manga-ocr) by kha-white provides the Japanese model and the reference preprocessing and decoding behavior. The server uses the ONNX Community export.
+[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) and [RapidOCR](https://github.com/RapidAI/RapidOCR) provide the original OCR models and ONNX conversions. The ml-resources repository identifies itself as a mirror of RapidAI/RapidOCR on ModelScope. The RapidOCR CTC alphabets are embedded in the ONNX metadata. The Vietnamese model uses its matching external dictionary. [manga-ocr](https://github.com/kha-white/manga-ocr) by kha-white provides the Japanese model and the reference preprocessing and decoding behavior. The server uses the ONNX Community export.
 
 ## Python dependencies
 
@@ -30,6 +32,7 @@ These are the direct dependencies and versions checked in the Windows Python 3.1
 | Package | Version checked | License and attribution |
 | --- | --- | --- |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | `onnxruntime-directml` 1.24.4 on Windows. Other platforms use `onnxruntime` | MIT, Microsoft Corporation. See `onnxruntime/LICENSE` and `onnxruntime/ThirdPartyNotices.txt`. |
+| [py3langid](https://pypi.org/project/py3langid/0.4.0/) | 0.4.0 | BSD-3-Clause. The language identification data ships with the package. See `licenses/py3langid/` for the original and fork notices. |
 | [FastAPI](https://github.com/fastapi/fastapi) | 0.168.4 | MIT, Sebastián Ramírez |
 | [Uvicorn](https://github.com/encode/uvicorn) | 0.58.0 | BSD-3-Clause, Encode OSS Ltd |
 | [Pydantic](https://github.com/pydantic/pydantic) | 2.14.4 | MIT, Pydantic Services Inc. and individual contributors |
@@ -45,4 +48,4 @@ These are the direct dependencies and versions checked in the Windows Python 3.1
 
 The Windows ONNX Runtime wheel includes the DirectML 1.15.4 redistributable library under [Microsoft Software License Terms](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License). The build backend is [setuptools](https://github.com/pypa/setuptools) (MIT). Keep the respective distribution notices with any redistributed binaries.
 
-The benchmark drawings and dialogue are generated locally. The generator uses installed system fonts. Font files, generated images, and model weights are excluded from the source package.
+The benchmark drawings and regression text are generated locally. Regression fixtures in `tests/fixtures/languages/` contain rasterized sample phrases. The release ZIP excludes these fixtures, system fonts and OCR model weights.

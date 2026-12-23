@@ -40,7 +40,7 @@ def bundle(tmp_path):
 
 def test_version_and_entrypoints():
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
-    assert metadata["version"] == __version__ == "0.1.1"
+    assert metadata["version"] == __version__ == "0.2.0"
     assert metadata["scripts"]["manga-local-ocr"] == "app.main:main"
     assert metadata["gui-scripts"]["manga-local-ocr-tray"] == "app.tray:main"
 

@@ -1,6 +1,6 @@
 """Wire format shared by the companion, tests and benchmark."""
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -8,7 +8,26 @@ from app import __version__
 
 Direction = Literal["auto", "rtl", "ltr"]
 Orientation = Literal["vertical", "horizontal"]
-Language = Literal["auto", "ja", "en", "zh-CN", "zh-TW", "ko", "zh"]
+Language = Literal[
+    "auto",
+    "ja",
+    "en",
+    "zh-CN",
+    "zh-TW",
+    "ko",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ru",
+    "ar",
+    "th",
+    "vi",
+    "tr",
+    "zh",
+]
+SUPPORTED_LANGUAGES = [lang for lang in get_args(Language) if lang != "zh"]
 Coordinate = Annotated[int, Field(strict=True, ge=0, le=1000)]
 Fraction = Annotated[float, Field(ge=0, le=1)]
 Color = Annotated[str, Field(pattern="^#[0-9a-f]{6}$")]
@@ -22,7 +41,7 @@ class Health(BaseModel):
     engines: dict[str, str]
     models_ready: bool
     download_progress: Fraction
-    supported_langs: list[str] = ["auto", "ja", "en", "zh-CN", "zh-TW", "ko"]
+    supported_langs: list[str] = Field(default_factory=lambda: SUPPORTED_LANGUAGES.copy())
 
 
 class OCRRequest(BaseModel):
@@ -50,6 +69,9 @@ class Block(BaseModel):
     bg_color: Color | None = None
     text_color: Literal["#000000", "#ffffff"] | None = None
     bg_patch_base64: str | None = None
+    # Optional hint for a single row of printed text. Older clients can keep
+    # using the black/white contrast fallback in text_color.
+    print_ink: Color | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def validate_bounds(self) -> Self:

@@ -88,6 +88,28 @@ def test_normalization_and_script_heuristic():
 
 
 @pytest.mark.e2e
+def test_short_dialogue_and_sound_effects_on_dark_art(client):
+    image = Image.new("RGB", (900, 810), "white")
+    draw = ImageDraw.Draw(image)
+    replies = ["誰？", "本当？", "待って", "はい"]
+    effects = ["ガタン", "ドン！"]
+    for i, text in enumerate(replies + effects):
+        x, y = i % 2 * 450, i // 2 * 255
+        for offset in range(444):
+            shade = 22 + offset // 5
+            draw.line((x + offset, y + 5, x + offset, y + 241), fill=(shade,) * 3)
+        draw.text(
+            (x + 219, y + 123), text, font=font("ja", 46), fill="white", stroke_width=1, anchor="mm"
+        )
+    data = io.BytesIO()
+    image.save(data, "WEBP", quality=90)
+    page = {"source_lang": "ja", "image_base64": base64.b64encode(data.getvalue()).decode()}
+    all_blocks = submit(client, page, skip_sfx=False)
+    assert sorted(b["text"] for b in all_blocks) == sorted(replies + effects)
+    assert sorted(b["text"] for b in submit(client, page)) == sorted(replies)
+
+
+@pytest.mark.e2e
 @pytest.mark.parametrize(
     "lang,text", [("zh-CN", "明天见"), ("zh-TW", "臺灣"), ("ko", "안녕하세요")]
 )

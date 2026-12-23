@@ -42,14 +42,31 @@ def test_health_ready(api_client):
     assert body.headers["access-control-allow-origin"] == ORIGIN
     data = body.json()
     assert data["status"] == "ok" and data["models_ready"]
-    assert data["download_progress"] == 1 and data["version"] == "0.1.1"
+    assert data["download_progress"] == 1 and data["version"] == "0.2.0"
     assert data["device"] == "cpu" and "cpu" in data["available_providers"]
     assert data["engines"] == {
         "detector": "paddleocr-det-v4",
         "ja": "manga-ocr-onnx-int8",
-        "multilingual": "paddleocr-rec-v4",
+        "multilingual": "paddleocr-rec-v4-v5",
     }
-    assert data["supported_langs"] == ["auto", "ja", "en", "zh-CN", "zh-TW", "ko"]
+    assert data["supported_langs"] == [
+        "auto",
+        "ja",
+        "en",
+        "zh-CN",
+        "zh-TW",
+        "ko",
+        "es",
+        "fr",
+        "de",
+        "pt",
+        "it",
+        "ru",
+        "ar",
+        "th",
+        "vi",
+        "tr",
+    ]
 
 
 @pytest.mark.parametrize(

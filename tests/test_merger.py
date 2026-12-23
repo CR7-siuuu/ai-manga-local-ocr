@@ -75,3 +75,18 @@ def test_short_isolated_effect():
     assert is_sfx(group, "ドン！", 0.9, True)
     assert not is_sfx(group, "はい", 0.9, False)
     assert not is_sfx(group, "It's time!", 0.9, True)
+
+
+def test_short_questions_and_replies_survive_sfx_filter():
+    (group,) = merge_detections([line(15, 20, 60, 179)], page())
+    for text in ("はい", "待って", "いや", "誰？", "本当？", "왜?", "Who?"):
+        assert not is_sfx(group, text, 0.95, True)
+    for text in ("ガタン", "ドン！", "ざっ", "わわ", "BAM"):
+        assert is_sfx(group, text, 0.95, True)
+    assert is_sfx(group, "はい", 0.42, True)
+
+
+def test_tall_callout_does_not_swallow_a_dialogue_stack():
+    raw = [line(5, 15, 202, 90), line(212, 30, 280, 50), line(220, 54, 267, 73)]
+    bubbles = merge_detections(raw, page(), "en")
+    assert [b.lines for b in bubbles] == [raw[:1], raw[1:]]

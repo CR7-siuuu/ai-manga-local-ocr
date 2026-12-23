@@ -78,6 +78,17 @@ def _boxes(probability: np.ndarray, width: int, height: int) -> list[Detection]:
     return results
 
 
+def _has_small_print(rgb: np.ndarray) -> bool:
+    """Skip enlargement for blank pages and already large, isolated lettering."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    if cv2.countNonZero(ink) > ink.size // 2:
+        ink = cv2.bitwise_not(ink)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink)
+    w, h = stats[1:, 2:4].T
+    return np.count_nonzero((w >= 3) & (w <= 24) & (h >= 5) & (h <= 24)) >= 6
+
+
 class Detector:
     def __init__(self, session: Session, max_side: int = 1440):
         self.session = session
@@ -85,9 +96,17 @@ class Detector:
 
     def detect(self, rgb: np.ndarray) -> list[Detection]:
         height, width = rgb.shape[:2]
-        ratio = min(1.0, self.max_side / max(height, width))
+        # Tiny kana fragment into unrelated contours on low-resolution scans.
+        # Enlarge only the detector input and unclip in original pixels below.
+        short = min(height, width)
+        limit = self.max_side / max(height, width)
+        ratio = min(1.0, limit)
+        if short < 640 and limit > 1 and _has_small_print(rgb):
+            ratio = min(3.0, 896 / short, limit)
         size = tuple(max(32, round(n * ratio / 32) * 32) for n in (width, height))
-        bgr = cv2.resize(rgb, size)[:, :, ::-1].astype(np.float32) / 255.0
+        interpolation = cv2.INTER_CUBIC if ratio > 1 else cv2.INTER_LINEAR
+        resized = cv2.resize(rgb, size, interpolation=interpolation)
+        bgr = resized[:, :, ::-1].astype(np.float32) / 255.0
         bgr -= (0.485, 0.456, 0.406)
         bgr /= (0.229, 0.224, 0.225)
         tensor = np.ascontiguousarray(bgr.transpose(2, 0, 1)[None])

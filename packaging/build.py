@@ -41,7 +41,7 @@ QUICK_START = """AI Manga Local OCR {version}
 
 1. ZIP 전체를 풀고 폴더를 그대로 유지하세요. Windows에서는 ai-manga-local-ocr.exe,
    macOS에서는 ai-manga-local-ocr.app을 실행하세요. Python 설치는 필요 없습니다.
-2. 첫 실행 시 모델 약 180 MB를 받습니다. 트레이(메뉴 막대)의 점이 초록색이 되면
+2. 첫 실행 시 모델 약 220 MB를 받습니다. 트레이(메뉴 막대)의 점이 초록색이 되면
    확장 프로그램에서 로컬 OCR을 켜세요. 상태 확인 http://127.0.0.1:18420/health
 3. 아이콘 메뉴에서 Device Mode를 바꾸거나 로그를 열 수 있습니다. 종료는 Quit입니다.
    Windows 로그인 때 자동으로 실행하려면 Start with Windows를 체크하세요.
@@ -53,7 +53,7 @@ macOS에서 차단 시 실행을 한 번 시도한 뒤 시스템 설정 → 개�
 
 Extract the entire ZIP. Keep all files together. Run ai-manga-local-ocr.exe on Windows
 or ai-manga-local-ocr.app on macOS. No Python installation required.
-Allow the first model download (~180 MB). When the tray/menu bar dot turns green,
+Allow the first model download (~220 MB). When the tray/menu bar dot turns green,
 enable Local OCR in the extension. Use Device Mode to change engines, or Quit to stop.
 Select Start with Windows in the tray menu to launch the app when you sign in.
 Only proceed if you trust the official release and verified its SHA-256 checksum.
@@ -119,6 +119,8 @@ def freeze(target: str, output: Path) -> None:
         "onnxruntime",
         "--collect-binaries",
         "cv2",
+        "--collect-data",
+        "py3langid",
         "--hidden-import",
         "onnxruntime.capi.onnxruntime_pybind11_state",
         "--hidden-import",

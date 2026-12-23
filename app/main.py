@@ -106,7 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             engines={
                 "detector": "paddleocr-det-v4",
                 "ja": f"manga-ocr-onnx-{cfg.manga_ocr_precision}",
-                "multilingual": "paddleocr-rec-v4",
+                "multilingual": "paddleocr-rec-v4-v5",
             },
             models_ready=pipeline is not None,
             download_progress=server.state.manager.progress,

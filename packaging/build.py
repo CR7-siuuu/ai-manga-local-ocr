@@ -45,20 +45,29 @@ QUICK_START = """AI Manga Local OCR {version}
    확장 프로그램에서 로컬 OCR을 켜세요. 상태 확인 http://127.0.0.1:18420/health
 3. 아이콘 메뉴에서 Device Mode를 바꾸거나 로그를 열 수 있습니다. 종료는 Quit입니다.
    Windows 로그인 때 자동으로 실행하려면 Start with Windows를 체크하세요.
+4. Windows 트레이에서 Enable browser launch를 선택하면 Chrome에서 OCR과 설치된
+   Ollama를 실행할 수 있습니다. 로그인 자동 시작과 별개이며, 해제하면 연결이 삭제됩니다.
+   처음 모델 파일을 확인한 후 실제 OCR 요청 때 메모리에 올리고 3분 뒤에 해제합니다.
 
-공식 GitHub Releases의 SHA-256과 ZIP 해시가 일치하고 출처를 신뢰할 때만 진행하세요.
-Windows SmartScreen ‘Windows의 PC 보호’ → 추가 정보 → 실행
-macOS에서 차단 시 실행을 한 번 시도한 뒤 시스템 설정 → 개인정보 보호 및 보안
-→ 보안 → 그래도 열기. 악성 코드 또는 손상 경고가 뜨면 중단하세요.
+5. 확장 프로그램 4.0.0의 엔진 → 로컬 번역 체험에서 예문을 시험하세요.
+   Ollama 또는 LM Studio의 번역 모델은 별도로 준비해야 합니다.
+   빠진 글자는 이미지 위에서 Alt를 누르고 드래그해 다시 읽을 수 있습니다.
+
+앱에는 게시자 서명이 없습니다. 공식 릴리스의 SHA-256과 ZIP 해시가 일치하고
+출처를 신뢰할 때만 진행하세요. 악성 코드, 손상 또는 정책 차단 경고가 뜨면 중단하세요.
 
 Extract the entire ZIP. Keep all files together. Run ai-manga-local-ocr.exe on Windows
 or ai-manga-local-ocr.app on macOS. No Python installation required.
 Allow the first model download (~220 MB). When the tray/menu bar dot turns green,
 enable Local OCR in the extension. Use Device Mode to change engines, or Quit to stop.
 Select Start with Windows in the tray menu to launch the app when you sign in.
-Only proceed if you trust the official release and verified its SHA-256 checksum.
-SmartScreen: More info → Run anyway. Gatekeeper: after the first attempt, open
-System Settings → Privacy & Security → Open Anyway. Stop on malware or damage alerts.
+On Windows, choose Enable browser launch to let browser links start OCR and the
+installed Ollama app. Uncheck it to remove the link. This is separate from sign-in.
+OCR models load on demand and are released after three minutes of inactivity.
+In extension 4.0.0, open Engine → Try a local translation. Ollama or LM Studio
+translation models are separate downloads. Alt-drag on an image to read missed text.
+This app is unsigned. Verify the ZIP against the official SHA-256 before running.
+Stop if the OS reports malware, file damage or a policy block.
 
 https://github.com/CR7-siuuu/ai-manga-local-ocr/releases
 See LICENSE and THIRD_PARTY_LICENSES.md, including pystray (LGPL-3.0) replacement rights.

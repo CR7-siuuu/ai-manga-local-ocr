@@ -685,6 +685,33 @@ def _encode_patch(clean, lossless, alpha=None):
     return "data:image/webp;base64," + base64.b64encode(encoded).decode("ascii")
 
 
+def paper_patch(alpha: np.ndarray, color: np.ndarray) -> tuple[Background, str]:
+    """A lossless transparent patch leaves the panel art and balloon edge intact."""
+    solid = np.empty((*alpha.shape, 3), np.uint8)
+    solid[:] = color
+    bg = Background("complex", "#{:02x}{:02x}{:02x}".format(*color), contrast_color(color))
+    return bg, _encode_patch(solid, True, alpha)
+
+
+def _finish_balloon(original: np.ndarray, clean: np.ndarray) -> np.ndarray:
+    """Repair leftover strokes only inside verified, flat white paper."""
+    ink = original[:, :, 1] < 172
+    if not np.any(ink & (clean[:, :, 1] < 190)):
+        return clean
+    # An outside sampling ring can include the balloon outline. Check the
+    # unprinted pixels inside the contour instead. Leave tones and gradients.
+    white = original[~ink]
+    if len(white) < 0.60 * ink.size:
+        return clean
+    paper = np.median(white, axis=0)
+    if paper.min() < 246 or np.mean(np.max(np.abs(white - paper), axis=1) <= 5) < 0.82:
+        return clean
+    retry = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8))
+    repaired = clean.copy()
+    repaired[retry != 0] = paper
+    return repaired
+
+
 def make_patch(
     rgb: np.ndarray,
     box: Box,
@@ -693,6 +720,7 @@ def make_patch(
     group: Bubble | None = None,
     prior: tuple[Box, ...] | list[Box] = (),
     lettering: captions.Lettering | None = None,
+    inside_balloon: bool = False,
 ) -> str:
     def encode(clean, lossless):
         return _encode_patch(clean, lossless, _corner_alpha(rgb, box, clean, prior))
@@ -755,4 +783,8 @@ def make_patch(
             clean = refined
             lossless = True
     # Preserve thin lines and screen dots without re-quantizing small patches.
-    return encode(local.crop(clean), lossless)
+    output = local.crop(clean)
+    if inside_balloon:
+        output = _finish_balloon(box.crop(rgb), output)
+        lossless = True
+    return encode(output, lossless)

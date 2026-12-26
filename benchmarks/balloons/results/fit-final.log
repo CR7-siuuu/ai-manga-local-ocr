@@ -1,0 +1,52 @@
+Training candidates 728 positive 192 negative 536
+-16.42152661 (12.70185852, 13.61550024, 1.50160121, 2.4924853, 11.5967184, 1.2681811, 20.30240596, 50.48032286, -1.90384426)
+1/1 x147 baseline False model with fallback True
+1/2 x142 baseline False model with fallback True
+1/3 x145 baseline False model with fallback True
+1/4 x148 baseline False model with fallback True
+1/5 x133 baseline True model with fallback True
+1/6 x126 baseline False model with fallback True
+1/7 x147 baseline True model with fallback True
+1/8 x127 baseline False model with fallback True
+1/9 x146 baseline False model with fallback True
+1/10 x116 baseline True model with fallback True
+1/11 x134 baseline False model with fallback True
+1/12 x146 baseline False model with fallback True
+2/1 None baseline True model with fallback True
+2/2 None baseline True model with fallback True
+2/3 None baseline True model with fallback True
+2/4 None baseline True model with fallback True
+2/5 None baseline True model with fallback True
+2/6 None baseline True model with fallback True
+2/7 None baseline True model with fallback True
+2/8 None baseline True model with fallback True
+2/9 None baseline True model with fallback True
+2/10 None baseline True model with fallback True
+2/11 None baseline True model with fallback True
+2/12 None baseline True model with fallback True
+3/1 y248 baseline False model with fallback True
+3/2 y246 baseline False model with fallback True
+3/3 y256 baseline False model with fallback True
+3/4 y264 baseline False model with fallback True
+3/5 y218 baseline False model with fallback True
+3/6 y237 baseline False model with fallback True
+3/7 y236 baseline False model with fallback True
+3/8 y246 baseline False model with fallback True
+3/9 None baseline True model with fallback True
+3/10 None baseline True model with fallback True
+3/11 None baseline True model with fallback True
+3/12 None baseline True model with fallback True
+train baseline 19 model with fallback 36 total 36
+4/1 None baseline True model with fallback True
+4/2 None baseline True model with fallback True
+4/3 None baseline True model with fallback True
+4/4 None baseline True model with fallback True
+4/5 y243 baseline False model with fallback True
+4/6 y244 baseline False model with fallback True
+4/7 y252 baseline False model with fallback True
+4/8 y256 baseline False model with fallback True
+4/9 x127 baseline False model with fallback True
+4/10 x128 baseline False model with fallback True
+4/11 y222 baseline False model with fallback True
+4/12 x145 baseline False model with fallback True
+test baseline 4 model with fallback 12 total 12

@@ -123,3 +123,34 @@ def test_upright_cjk_columns(client, lang, text):
     page = {"source_lang": lang, "image_base64": base64.b64encode(data.getvalue()).decode()}
     (block,) = submit(client, page)
     assert block["orientation"] == "vertical" and block["text"] == text
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    "lang,role,lines",
+    [
+        ("ja", "ja", ["明日また会おう", "いいね", "出かけよう"]),
+        ("zh-CN", "zh", ["明天再见", "图书馆", "我知道了"]),
+        ("zh-TW", "zh", ["明天再見", "圖書館", "開門吧"]),
+        ("ko", "ko", ["내일봐요", "도서관", "문을열어"]),
+    ],
+)
+def test_auto_vertical_identifies_the_script_without_combining_boxes(client, lang, role, lines):
+    image = Image.new("RGB", (640, 334), "#8894a2")
+    draw = ImageDraw.Draw(image)
+    face = font(role, 30)
+    for index, line in enumerate(lines):
+        x = 120 + index * 200
+        draw.rectangle((x - 35, 5, x + 35, 298), fill="white", outline="black", width=3)
+        for pos, char in enumerate(line):
+            y = 151 + (pos - (len(line) - 1) / 2) * 35
+            draw.text((x, round(y)), char, fill="black", anchor="mm", font=face)
+    data = io.BytesIO()
+    image.save(data, "WEBP", quality=88)
+    blocks = submit(
+        client, {"image_base64": base64.b64encode(data.getvalue()).decode(), "source_lang": "auto"}
+    )
+    blocks.sort(key=lambda b: b["box_2d"][1])
+    assert [b["text"] for b in blocks] == lines
+    assert [b["detected_lang"] for b in blocks] == [lang] * len(lines)
+    assert all(b.get("label_box_2d") or b.get("bubble_box_2d") for b in blocks)

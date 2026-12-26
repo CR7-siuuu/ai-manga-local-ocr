@@ -102,6 +102,61 @@ def test_script_and_diacritics(text, lang):
     assert script(text) == lang
 
 
+@pytest.mark.parametrize(
+    "original, alternate, other, expected",
+    [
+        ("WA T", "WAIT", "WAIT", "WA T"),
+        ("VISTOR!", "VISITOR!", "VISITOR!", "VISITOR!"),
+        ("VISTOR!", "VISITOR!", "VISTOR!", "VISTOR!"),
+        ("HOUSE", "HORSE", "HORSE", "HOUSE"),
+        ("HELLO", "HELLO!", "HELLO!", "HELLO"),
+        ("好久不啊", "好久不见啊", "", "好久不见啊"),
+        ("现在就走", "今天就走", "", "现在就走"),
+    ],
+)
+def test_tight_print_can_add_only_a_confirmed_character(original, alternate, other, expected):
+    reader = object.__new__(MultilingualRecognizer)
+    reader._line = lambda image, code: (other if code == "latin" else alternate, 0.996)
+    crop = np.full((24, 180, 3), 251, np.uint8)
+    assert reader._missing_letter(crop, original, 0.95)[0] == expected
+    reader._line = lambda image, code: (alternate, 0.72)
+    assert reader._missing_letter(crop, original, 0.95) == (original, 0.95)
+
+
+def test_tiny_reply_needs_two_consistent_readings_before_replacing_punctuation():
+    reader = object.__new__(MultilingualRecognizer)
+    rgb = np.full((32, 84, 3), 254, np.uint8)
+    rgb[6:24, 9:75:6] = 17
+    answers = iter([("확인", 0.98), ("화인", 0.96)])
+    reader._line = lambda image, code: next(answers)
+    assert reader._check_dots(rgb) is None
+    answers = iter([("확인", 0.98), ("확인", 0.96)])
+    assert reader._check_dots(rgb) == ("확인", 0.96)
+    assert reader._check_dots(np.full_like(rgb, 255)) is None
+
+
+def test_perspective_sign_orders_rows_only_when_both_readers_agree():
+    reader = object.__new__(MultilingualRecognizer)
+    lines = [
+        Detection(
+            Box(13, y, 190, y + 56),
+            0.985,
+            ((18, y), (190, y + 31), (185, y + 56), (13, y + 25)),
+        )
+        for y in (50, 23)
+    ]
+    sign = Bubble(Box(13, 23, 190, 106), lines, "horizontal")
+    rgb = np.full((158, 230, 3), 235, np.uint8)
+    rgb[63:130] = 31
+    reader._line = lambda image, code: ("大学病院" if image.mean() > 110 else "正面入口", 0.97)
+    assert reader._angled_sign(rgb, sign) == ("大学病院正面入口", 0.97)
+    reader._line = lambda image, code: ("東口駅" if code == "zh-CN" else "西口駅", 0.99)
+    assert reader._angled_sign(rgb, sign) is None
+    # An unrelated or blank lower row must not silently disappear as a shadow.
+    reader._line = lambda image, code: ("入口前", 0.98) if image.mean() > 110 else ("", 0.0)
+    assert reader._angled_sign(rgb, sign) is None
+
+
 @pytest.mark.e2e
 @pytest.mark.parametrize("fixture,lang,text", CASES)
 def test_real_extra_languages(client, fixture, lang, text):

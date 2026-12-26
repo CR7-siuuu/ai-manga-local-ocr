@@ -4,10 +4,13 @@
 
 ## 1분 설치 가이드
 
-1. [공식 GitHub Releases](https://github.com/CR7-siuuu/ai-manga-local-ocr/releases)에서 운영체제에 맞는 **ZIP**과 같은 이름의 **`.zip.sha256`** 파일을 받으세요. Windows 64비트는 `win-x64`, Apple Silicon Mac은 `macos-arm64`입니다. `Source code`는 개발자용입니다.
+1. [공식 GitHub Releases](https://github.com/CR7-siuuu/ai-manga-local-ocr/releases)에서 운영체제에 맞는 **ZIP**과 같은 이름의 **`.zip.sha256`** 파일을 받으세요. Windows 64비트는 `win-x64`, Apple Silicon Mac은 `macos-arm64`, Intel Mac은 `macos-x64`입니다. 릴리스에 있는 파일만 받을 수 있습니다. `Source code`는 개발자용입니다.
 2. 아래 방법으로 [SHA-256을 확인](#다운로드-확인과-첫-실행-경고)한 뒤 **폴더 전체를 압축 해제**하세요. Windows는 `ai-manga-local-ocr.exe`, Mac은 `ai-manga-local-ocr.app`을 두 번 클릭하세요. Windows의 `_internal` 폴더는 실행 파일과 함께 두세요. Python 설치는 필요 없습니다.
 3. Windows 작업 표시줄 오른쪽의 **숨겨진 아이콘 표시(∧)** 또는 Mac 상단 메뉴 막대에서 보라색 말풍선을 찾으세요. 별도 창은 열리지 않습니다. 첫 실행에 Hugging Face에서 **약 220MB**를 받습니다. 0.1.1의 기본 모델이 있으면 추가 다운로드는 약 39.5MB입니다.
-4. **초록 점과 Ready**가 보이면 확장 프로그램 팝업에서 **로컬 OCR(Local OCR)**을 켜고 요청된 로컬 연결 권한을 허용하세요. 연결 상태와 원본 언어를 확인하세요. 로컬 OCR 메뉴가 있는 버전의 확장 프로그램이 필요합니다.
+4. **초록 점과 Ready**가 보이면 확장 프로그램 팝업에서 **로컬 OCR(Local OCR)**을 켜고 요청된 로컬 연결 권한을 허용하세요. 원본 언어와 번역 언어를 확인하세요. 로컬 OCR 메뉴가 있는 버전의 확장 프로그램이 필요합니다.
+5. 확장 프로그램 4.0.0의 **엔진 → 로컬 번역 체험**에서 설치한 로컬 LLM과 번역 언어를 선택한 뒤 **예문 번역 후 저장**을 누르세요. OCR만 연결된 상태에서도 모델 설정이 필요합니다. 목록이 비었다면 먼저 Ollama나 LM Studio를 실행하고 **엔진 설정**에서 번역 모델을 준비하세요. OCR 모델과 LLM은 별도로 제공되며, LLM 용량과 사용 조건은 모델마다 다릅니다. 예문은 확장 프로그램에서 만들고 사용자 페이지 이미지를 사용하지 않습니다.
+
+**작은 말풍선 보정**은 확장 프로그램을 켜고 번역할 웹페이지에서 사용할 수 있습니다. 놓친 글자는 `Alt`를 누른 채 드래그해 다시 읽으세요. 합쳐진 대사는 말풍선의 `⋯` 메뉴에서 분할 방향을 정하고 경계선을 지정하세요. 분할 결과를 확인한 뒤 실행 취소할 수 있습니다. 번역이 실패한 이미지만 다시 시도하려면 화면의 재시도 목록을 이용하세요.
 
 | 아이콘 상태 | 할 일 |
 | --- | --- |
@@ -18,6 +21,10 @@
 Windows에서는 아이콘을 오른쪽 클릭하고, Mac에서는 클릭하면 메뉴가 열립니다. **Open Health Status**에서 [기본 상태 페이지](http://127.0.0.1:18420/health)의 `models_ready`가 `true`인지 확인할 수 있습니다. **Open Models Folder**는 모델 폴더를 열고 **Quit**은 서버를 종료합니다. 업데이트할 때는 먼저 종료하고 새 ZIP을 별도 폴더에 풀어 실행하세요. 기존 모델과 설정은 유지됩니다.
 
 Windows에서 로그인할 때마다 앱을 실행하려면 트레이 메뉴에서 **Start with Windows**를 체크하세요. 현재 계정에만 적용되며 체크를 해제하면 자동 실행이 꺼집니다. 앱을 다른 폴더로 옮겼다면 새 위치에서 다시 체크하세요.
+
+Windows 배포판에서 **Enable browser launch**를 선택하면 Chrome 확장의 로컬 화면에서 꺼진 OCR 또는 설치된 Ollama 앱을 실행할 수 있습니다. 로그인 자동 시작과 따로 선택합니다. 브라우저의 앱 열기 확인 창이 뜨면 직접 요청한 경우에만 여세요. 이 설정은 현재 계정의 `aimanga-local-ocr` 링크를 등록합니다. 다른 웹페이지에서도 링크를 요청할 수 있으며 앱은 두 가지 고정된 실행 요청만 받습니다. 삭제하기 전에 체크를 해제하면 링크가 제거됩니다. 이동한 경우 새 폴더에서 다시 선택하세요. Ollama는 Windows 기본 설치 폴더와 기본 로컬 주소에서 지원합니다.
+
+데스크톱 앱은 시작할 때 모델 파일을 검증합니다. 첫 OCR 요청 때 모델을 메모리에 올리며 마지막 처리 후 3분이 지나면 해제합니다. 대기 중에도 `/health`의 `models_ready`는 번역 가능한 상태를 나타내고, `models_loaded`는 메모리 상주 여부를 나타냅니다. 상태 확인으로 모델이 로드되거나 타이머가 연장되지 않습니다. Ollama의 모델 보관 시간은 Ollama 설정을 따릅니다.
 
 ## 로컬 LLM으로 번역하기
 
@@ -36,7 +43,7 @@ ZIP과 체크섬을 같은 폴더에 두고 그 폴더에서 터미널을 여세
 **Windows PowerShell**에서 결과가 `True`인지 확인합니다.
 
 ```powershell
-$zip = "ai-manga-local-ocr-0.1.0-win-x64.zip"
+$zip = "ai-manga-local-ocr-0.2.1-win-x64.zip"
 $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
 (Get-FileHash -Algorithm SHA256 $zip).Hash -eq $expected
 ```
@@ -44,20 +51,12 @@ $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
 **macOS 터미널**에서 결과가 `OK`인지 확인합니다.
 
 ```sh
-shasum -a 256 -c ai-manga-local-ocr-0.1.0-macos-arm64.zip.sha256
+shasum -a 256 -c ai-manga-local-ocr-0.2.1-macos-arm64.zip.sha256
 ```
 
-### Windows SmartScreen
+### 첫 실행 경고
 
-1. 압축을 푼 실행 파일을 열 때 **Windows의 PC 보호**가 나오면 **추가 정보**를 누릅니다.
-2. 앱 이름이 `ai-manga-local-ocr.exe`인지 확인합니다. 서명되지 않아 게시자가 알 수 없음으로 표시될 수 있습니다.
-3. 확인한 파일이라면 **실행**을 누릅니다. [Microsoft의 SmartScreen 안내](https://learn.microsoft.com/en-ie/windows/apps/package-and-deploy/publish-first-app)를 참고하세요.
-
-### macOS Gatekeeper
-
-1. Finder에서 앱을 한 번 열어 봅니다. 개발자를 확인할 수 없다는 메시지가 나오면 닫습니다.
-2. **Apple 메뉴 → 시스템 설정 → 개인정보 보호 및 보안**에서 아래쪽 **보안**으로 이동합니다.
-3. 방금 실행한 앱 이름을 확인하고 **그래도 열기**를 선택합니다. 인증 요청을 승인하고 **열기**를 누릅니다. 버튼이 보이지 않으면 [Apple의 안내](https://support.apple.com/ko-kr/guide/mac-help/mh40616/mac)를 확인하세요.
+릴리스 파일에 게시자 서명이나 Apple 공증이 없어 운영체제에서 경고할 수 있습니다. 경고가 나타나면 파일 출처와 위의 해시를 확인하세요. 해시 일치만으로 앱의 안전성이 보장되지는 않습니다. 실행이 차단될 때는 보호 기능을 유지한 상태로 [Microsoft 안내](https://learn.microsoft.com/en-ie/windows/apps/package-and-deploy/publish-first-app) 또는 [Apple 안내](https://support.apple.com/ko-kr/guide/mac-help/mh40616/mac)를 확인하세요.
 
 두 운영체제 모두 해시가 다르거나 악성 코드·손상 경고가 나오면 실행을 중단하세요. 조직 정책으로 실행이 제한된 경우 관리자에게 문의하고 시스템 보호 기능은 켜 두세요.
 

@@ -1,0 +1,13 @@
+livefinal whole-24 [1201, 0, 0, 0, 0] diff 0.0 1
+livefinal whole-32 [2013, 0, 0, 0, 0] diff 0.0 1
+livefinal whole-45 [3706, 0, 0, 0, 0] diff 0.0 1
+livefinal whole-64 [7118, 0, 0, 0, 0] diff 0.0 1
+livefinal touch-24 [1195, 0, 0, 0, 0] diff 0.0 0
+livefinal touch-32 [1982, 0, 0, 0, 0] diff 0.0 1
+livefinal touch-45 [3733, 0, 0, 0, 0] diff 0.0 1
+livefinal touch-64 [7133, 0, 0, 0, 0] diff 0.0 1
+livefinal corner-24 [1187, 0, 0, 0, 0] diff 0.0 0
+livefinal corner-32 [1987, 0, 0, 0, 0] diff 0.0 1
+livefinal corner-45 [3728, 0, 0, 0, 0] diff 0.0 1
+livefinal corner-64 [7131, 0, 0, 0, 0] diff 0.0 1
+TOTAL livefinal [42114.     0.     0.     0.     0.]

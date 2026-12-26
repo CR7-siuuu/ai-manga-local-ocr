@@ -2,18 +2,20 @@
 
 import asyncio
 import logging
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from app import __version__, llm_bridge
+from app import __version__, launcher, llm_bridge
 from app.cli import configure_logging, parse_args, startup_settings
 from app.config import Settings
 from app.model_manager import DownloadCancelled, ModelManager
 from app.ocr.pipeline import InvalidImage, Pipeline
 from app.ocr.runtime import auto_device, available_providers
+from app.ocr.worker import DesktopWorker, run_request
 from app.schemas import (
     Health,
     LLMChatRequest,
@@ -28,12 +30,42 @@ log = logging.getLogger(__name__)
 CLIENT = "ai-manga-translator"
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, *, idle_seconds: float = 0, isolated: bool = False
+) -> FastAPI:
+    """A positive timeout keeps the desktop server ready without pinning ONNX sessions."""
+
+    async def load_pipeline(server: FastAPI):
+        state = server.state
+        try:
+            factory = DesktopWorker if isolated else Pipeline
+            state.pipeline = await asyncio.to_thread(factory, state.cfg, state.model_paths)
+            state.last_device = state.pipeline.device
+        except Exception:
+            log.exception("Unable to load OCR models. Check model cache and restart.")
+            state.failed = True
+
+    def release_pipeline():
+        state = server.state
+        if isinstance(state.pipeline, DesktopWorker):
+            state.pipeline.close()
+        state.pipeline = None
+
+    def release_idle_models():
+        state = server.state
+        state.idle_timer = None
+        if not state.queue.locked() and state.pipeline is not None:
+            state.last_device = state.pipeline.device
+            release_pipeline()
+            log.info("Released idle OCR sessions")
+
     async def initialize(server: FastAPI, manager: ModelManager):
         try:
             paths = await asyncio.to_thread(manager.ensure)
             if not manager.cancelled.is_set():
-                server.state.pipeline = await asyncio.to_thread(Pipeline, server.state.cfg, paths)
+                server.state.model_paths = paths
+                if not idle_seconds:
+                    await load_pipeline(server)
         except DownloadCancelled:
             log.info("Model download cancelled")
         except Exception:
@@ -46,6 +78,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         manager = server.state.manager = ModelManager(cfg)
         server.state.providers = available_providers()
         server.state.pipeline = None
+        server.state.model_paths = None
+        server.state.last_device = None
+        server.state.idle_timer = None
         server.state.failed = False
         server.state.queue = asyncio.Lock()
         server.state.loading = None
@@ -58,7 +93,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             llm_bridge.cancel_pull()
             if server.state.loading:
                 await server.state.loading
-            server.state.pipeline = None
+            if server.state.idle_timer:
+                server.state.idle_timer.cancel()
+            release_pipeline()
 
     server = FastAPI(title="AI Manga Local OCR", version=__version__, lifespan=lifespan)
 
@@ -101,14 +138,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         selected = "cpu" if cfg.device_mode == "cpu" else auto_device("detector")
         return Health(
             status="error" if server.state.failed else "ok",
-            device=pipeline.device if pipeline else selected,
+            device=pipeline.device if pipeline else server.state.last_device or selected,
             available_providers=server.state.providers,
             engines={
                 "detector": "paddleocr-det-v4",
                 "ja": f"manga-ocr-onnx-{cfg.manga_ocr_precision}",
                 "multilingual": "paddleocr-rec-v4-v5",
             },
-            models_ready=pipeline is not None,
+            models_ready=not server.state.failed
+            and (
+                pipeline is not None or (idle_seconds > 0 and server.state.model_paths is not None)
+            ),
+            models_loaded=pipeline is not None,
             download_progress=server.state.manager.progress,
         )
 
@@ -117,20 +158,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @server.get("/health")
     async def health() -> Health:
-        return snapshot()
+        result = snapshot()
+        if launcher.supported():
+            try:
+                result.browser_launch = launcher.enabled()
+                result.ollama_installed = launcher.ollama_app() is not None
+            except OSError:
+                result.browser_launch = False
+        return result
 
     @server.post("/ocr")
-    async def ocr(payload: OCRRequest) -> OCRResponse:
+    async def ocr(
+        payload: OCRRequest, response: Response, diagnostics: bool = False
+    ) -> OCRResponse:
         if server.state.loading is None:
             raise HTTPException(503, "Model initialization is disabled.")
         await asyncio.shield(server.state.loading)
-        if server.state.pipeline is None:
-            raise HTTPException(503, "Models unavailable. Check server log and restart.")
         async with server.state.queue:
+            state = server.state
+            if state.idle_timer:
+                state.idle_timer.cancel()
+                state.idle_timer = None
+            if state.pipeline is None and state.model_paths is not None and not state.failed:
+                await load_pipeline(server)
+            if state.pipeline is None:
+                raise HTTPException(503, "Models unavailable. Check server log and restart.")
             try:
-                return await asyncio.to_thread(server.state.pipeline.run, payload)
+                result, counts = await asyncio.to_thread(
+                    run_request, state.pipeline, payload, diagnostics
+                )
+                if counts:
+                    response.headers["X-MT-OCR-Counts"] = counts
+                    response.headers["Access-Control-Expose-Headers"] = "X-MT-OCR-Counts"
+                return result
+            except BrokenProcessPool as exc:
+                release_pipeline()
+                log.exception("OCR worker stopped unexpectedly")
+                raise HTTPException(503, "OCR worker stopped. Please retry.") from exc
             except InvalidImage as exc:
                 raise HTTPException(422, str(exc)) from exc
+            finally:
+                if idle_seconds > 0 and state.pipeline is not None:
+                    state.idle_timer = asyncio.get_running_loop().call_later(
+                        idle_seconds, release_idle_models
+                    )
 
     @server.exception_handler(llm_bridge.InvalidLLMURL)
     async def invalid_llm_url(request, exc):

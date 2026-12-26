@@ -95,15 +95,76 @@ def _upright_row(column: np.ndarray) -> np.ndarray | None:
     gray = cv2.cvtColor(column, cv2.COLOR_RGB2GRAY)
     _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
     width = gray.shape[1]
+    if width < 5 or len(gray) > 40 * width:
+        return None
     used = np.flatnonzero(ink.any(axis=1))
     gaps = np.flatnonzero(np.diff(used) > 0.12 * width)
-    if not len(gaps):
-        return None
-    cells = np.split(column, (used[gaps] + used[gaps + 1]) // 2)
-    if not all(0.55 * width <= len(cell) <= 1.6 * width for cell in cells):
-        return None
+    cuts = (used[gaps] + used[gaps + 1]) // 2
+    if not len(cuts) or not all(
+        0.55 * width <= n <= 1.6 * width for n in np.diff(np.r_[0, cuts, len(gray)])
+    ):
+        # A narrow horizontal stroke can leave two large spaces inside one
+        # character. Try a regular pitch, but never cut a row containing ink.
+        cuts = _regular_gaps(ink)
+        if cuts is None:
+            return None
+    cells = np.split(column, cuts)
     size = (width, max(map(len, cells)))
     return np.hstack([cv2.resize(cell, size) for cell in cells])
+
+
+def _regular_gaps(ink: np.ndarray) -> np.ndarray | None:
+    height, width = ink.shape
+    blank = ~ink.any(axis=1)
+    free = np.flatnonzero(blank[1:] & blank[:-1]) + 1
+    if not len(free):
+        return None
+    best, result = 1.0, None
+    for count in range(
+        max(2, math.ceil(height / (width * 1.5))), min(32, int(height / (width * 0.66))) + 1
+    ):
+        pitch = height / count
+        expected = np.arange(1, count) * pitch
+        cuts = free[np.abs(expected[:, None] - free).argmin(axis=1)]
+        error = np.abs(expected - cuts) / pitch
+        if error.max() > 0.16 or np.any(np.add.reduceat(~blank, np.r_[0, cuts]) < 1):
+            continue
+        score = abs(pitch / width - 0.95) * 0.25 + float(error.mean())
+        if score < best:
+            best, result = score, cuts
+    return result
+
+
+# Character forms with different everyday encodings in Chinese and Japanese.
+# These supply script evidence only. They never rewrite recognized glyphs.
+_SIMPLIFIED = re.compile(
+    "[这过们吗还为么说让会话点门车书没来见听对时从风后关应变谢开爱气头现边图场国医远龙岁两里样学长实觉认带买给问东张妈动发电读亲经间体当别县]"
+)
+_TRADITIONAL = re.compile(
+    "[這過們嗎還為麼說讓會話點門車書沒來見聽對時從風後關應變謝開愛氣頭現邊圖場國醫遠龍歲兩裡樣學長實覺認帶買給問東張媽動發電讀親經間體當別縣]"
+)
+_KANA = re.compile(r"[ぁ-ゖァ-ヺ]")
+_HAN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+
+def page_script(blocks):
+    """Resolve shared Han forms from the unambiguous columns on this page."""
+    lines = [b for b in blocks if b.orientation == "vertical"]
+    marked = [b for b in lines if b.detected_lang in ("zh-CN", "zh-TW")]
+    if len(marked) < 2 or len(marked) * 2 < len(lines):
+        return
+    text = "".join(b.text for b in marked)
+    simp, trad = len(_SIMPLIFIED.findall(text)), len(_TRADITIONAL.findall(text))
+    if simp == trad:
+        return
+    language = "zh-CN" if simp > trad else "zh-TW"
+    for block in lines:
+        if (
+            block.detected_lang in ("ja", "zh-CN", "zh-TW")
+            and not _KANA.search(block.text)
+            and _HAN.search(block.text)
+        ):
+            block.detected_lang = language
 
 
 class MultilingualRecognizer:
@@ -133,9 +194,148 @@ class MultilingualRecognizer:
         predictions = session.run({session.inputs[0].name: image})[0]
         return _ctc(predictions, self.alphabets[lang])
 
+    def vertical_alternative(self, rgb, group, japanese, confidence):
+        """Check upright Hangul/Han before accepting a forced Japanese reading."""
+        if confidence >= 0.74 and (_KANA.search(japanese) or not _HAN.search(japanese)):
+            return None
+        if (
+            not group.lines
+            or len(group.lines) > 6
+            or any(line.box.h < line.box.w * 1.4 for line in group.lines)
+        ):
+            return None
+        if confidence < 0.78:
+            korean, prob = self.recognize(rgb, group, "ko")
+            length = len(korean.replace(" ", ""))
+            if prob >= 0.82 and len(re.findall("[가-힣]", korean)) >= max(2, length * 0.60):
+                return korean, prob, "ko"
+        reading, prob = self.recognize(rgb, group, "zh-TW")
+        reading = reading.replace(" ", "")
+        if (
+            prob < 0.78
+            or _KANA.search(reading)
+            or len(_HAN.findall(reading)) < max(2, len(reading) * 0.65)
+        ):
+            return None
+        # Avoid losing characters if a CTC reader skipped a small column.
+        if confidence >= 0.7 and len(_HAN.findall(reading)) < 0.80 * len(_HAN.findall(japanese)):
+            return None
+        trad = len(_TRADITIONAL.findall(reading))
+        simp = len(_SIMPLIFIED.findall(reading))
+        distinct = max(
+            len(set(_TRADITIONAL.findall(reading))), len(set(_SIMPLIFIED.findall(reading)))
+        )
+        # Several consistent variant forms can break a close tie on tiny
+        # type. For a shared spelling, leave a confident Japanese line alone.
+        close = distinct >= 2 and prob >= 0.82 and confidence < 0.93 and prob >= confidence - 0.06
+        if not close:
+            if prob < confidence - 0.025 or (prob < 0.89 and prob < confidence + 0.05):
+                return None
+            if prob < confidence + 0.03 and not re.search(
+                "[们們嗎吗麼么这這说說听聽你妳她您吧呢啊过让讓没沒謝谢门开气氣风图书來關覺樣见谁誰远处车]",
+                reading,
+            ):
+                return None
+        return reading, prob, "zh-TW" if trad > simp else "zh-CN"
+
+    def _missing_letter(self, crop, text, score):
+        """Require an alternate alphabet and a single insertion, never a rewrite."""
+        if not 4 <= len(text) <= 40 or crop.shape[1] < 1.8 * crop.shape[0]:
+            return text, score
+        latin = re.fullmatch(r"[A-Z]{5,}[.,;?!]?", text)
+        if latin:
+            candidate, prob = self._line(crop, "en")
+            if prob < max(0.94, score - 0.04):
+                return text, score
+        elif 0.84 < score < 0.98 and re.fullmatch(r"[\u3400-\u9fff]{4,}[，。、？！]?", text):
+            candidate, prob = self._line(crop, "zh-CN")
+            if prob < max(0.985, score + 0.02):
+                return text, score
+        else:
+            return text, score
+        if len(candidate) == len(text) + 1 and any(
+            c.isalpha() and candidate[:i] + candidate[i + 1 :] == text
+            for i, c in enumerate(candidate)
+        ):
+            if latin:
+                other, certainty = self._line(crop, "latin")
+                if other != candidate or certainty < 0.94:
+                    return text, score
+            return candidate, prob
+        return text, score
+
+    def _angled_sign(self, rgb, bubble):
+        """Rectify a pair of parallel Han rows whose upright boxes overlap."""
+        if len(bubble.lines) != 2 or bubble.box.w < 65:
+            return None
+        lines = sorted(bubble.lines, key=lambda d: d.box.y1)
+        a, b = (small_text.geometry(d) for d in lines)
+        if not a or not b:
+            return None
+        if not (
+            0.11 <= abs(a.slope) <= 0.48
+            and abs(a.slope - b.slope) < 0.055
+            and abs(a.x - b.x) < 0.70 * a.height
+            and 0.75 < a.height / b.height < 1.35
+            and 0.68 < (b.y - a.y) / a.height < 1.55
+            and min(d.box.w for d in lines) >= max(3 * a.height, 0.82 * bubble.box.w)
+        ):
+            return None
+        rows, readings = [], []
+        for line, geom in zip(lines, (a, b), strict=True):
+            strip = small_text.straighten(rgb, line, geom, 1.12)
+            text, score = self._line(strip, "zh-TW")
+            other, prob = self._line(small_text.straighten(rgb, line, geom, 0.90), "zh-CN")
+            if (
+                score >= 0.88
+                and prob >= 0.88
+                and other == text
+                and re.fullmatch(r"[\u3400-\u9fff]{3,}", text)
+            ):
+                readings.append((text, min(prob, score)))
+            elif not readings or max(prob, score) > 0.77:
+                return None
+            rows.append(cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY))
+        if len(readings) == 2:
+            return "".join(item[0] for item in readings), min(item[1] for item in readings)
+        # Relief lettering can cast a second offset, low-confidence image.
+        # Ignore it only if the same strokes align with the confident row.
+        top, bottom = [
+            cv2.GaussianBlur(cv2.resize(row, (180, 32), interpolation=cv2.INTER_AREA), (5, 5), 0)
+            for row in rows
+        ]
+        correlation = cv2.matchTemplate(top, bottom[6:-6, 9:-9], cv2.TM_CCOEFF_NORMED)
+        if bottom.std() > 8 and correlation.max() >= 0.51:
+            return readings[0]
+        return None
+
+    def _check_dots(self, crop):
+        """A small handwritten Korean reply may leave only a stop after CTC."""
+        if not (16 <= len(crop) <= 55 and 1.25 * len(crop) < crop.shape[1] < 220):
+            return None
+        gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+        if np.mean(gray > 215) < 0.62 or np.mean(gray < 95) < 0.04:
+            return None
+        enlarged = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        thin = cv2.dilate(enlarged, cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)))
+        answers = []
+        for image in (thin, cv2.addWeighted(enlarged, 0.45, thin, 0.55, 0)):
+            image = cv2.copyMakeBorder(image, 2, 2, 5, 5, cv2.BORDER_CONSTANT, value=255)
+            text, score = self._line(cv2.cvtColor(image, cv2.COLOR_GRAY2RGB), "ko")
+            if score < 0.90 or not re.fullmatch(r"[가-힣]{2,7}[.!?]?", text):
+                return None
+            answers.append((text, score))
+        if answers[0][0] == answers[1][0]:
+            return min(answers, key=lambda pair: pair[1])
+        return None
+
     def _auto_line(self, crop):
         """Keep the normal CJK/English path fast. Retry ambiguous scripts only."""
         text, score = self._line(crop, "zh-TW")
+        if not text or re.fullmatch(r"[.。…． ]+", text):
+            reply = self._check_dots(crop)
+            if reply:
+                return reply
         lang = script(text)
         if lang == "ja":
             return text, score
@@ -176,6 +376,99 @@ class MultilingualRecognizer:
                 viet, certainty = self._line(crop, "vi")
                 if re.search(r"[Ạ-ỹơưƠƯđĐăĂ]", viet) and certainty >= max(0.80, score - 0.08):
                     return viet, certainty
+        return text, score
+
+    def _small_hangul(self, crop, tight, text, score, margin=None):
+        """Recheck faint, tightly spaced handwriting on light paper only."""
+        if (
+            score >= 0.95
+            or not 13 <= len(crop) <= 48
+            or crop.shape[1] > 640
+            or not re.search("[가-힣]", text)
+            or np.mean(crop[:, :, 1] > 210) < 0.60
+        ):
+            return text, score
+
+        def rank(reading, probability):
+            hangul = len(re.findall("[가-힣]", reading))
+            letters = sum(ch.isalpha() for ch in reading)
+            return probability + 0.13 * hangul / max(1, letters) + 0.006 * min(hangul, 12)
+
+        gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+        large = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        sharp = cv2.addWeighted(large, 1.6, cv2.GaussianBlur(large, (0, 0), 1.2), -0.6, 0)
+        padded = cv2.copyMakeBorder(sharp, 2, 2, 5, 5, cv2.BORDER_CONSTANT, value=255)
+        candidates = (
+            self._line(tight, "ko"),
+            self._line(cv2.cvtColor(padded, cv2.COLOR_GRAY2RGB), "ko"),
+        )
+        other, certainty = max(candidates, key=lambda p: rank(*p))
+        if (
+            0.76 * len(text) <= len(other) <= 1.4 * len(text)
+            and rank(other, certainty) > rank(text, score) + 0.03
+        ):
+            text, score = other, certainty
+        # Cropping too tightly can suppress one medial or final syllable.
+        # Use the wider reading only if it retains every other character.
+        if margin is not None and 2 <= len(text) <= 28:
+            wider, prob = self._line(margin, "ko")
+            if (
+                prob >= max(0.80, score - 0.10)
+                and len(wider) == len(text) + 1
+                and any(
+                    "가" <= c <= "힣" and wider[:i] + wider[i + 1 :] == text
+                    for i, c in enumerate(wider)
+                )
+            ):
+                return wider, prob
+        return text, score
+
+    def _compact_column(self, column, model, text, score):
+        # A two-pixel margin is substantial on a 12-pixel kanji. Require a
+        # second cut to agree, or a material improvement in script confidence.
+        if column.shape[1] > 48 or score > 0.99 or min(column.shape[:2]) < 9:
+            return text, score
+        readings = []
+        pad = 3 if model == "zh-TW" and column.shape[1] <= 20 else 1
+        for sample in (
+            column[1:-1, 1:-1],
+            cv2.copyMakeBorder(
+                column, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+            ),
+        ):
+            row = _upright_row(sample)
+            if row is not None:
+                readings.append(self._line(row, model))
+        if not readings:
+            return text, score
+        other, certainty = max(readings, key=lambda p: p[1])
+        if len(other) >= max(2, len(text) * 0.8) and (
+            certainty > score + 0.025
+            or (
+                len(readings) == 2
+                and readings[0][0] == readings[1][0]
+                and certainty >= max(0.79, score - 0.05)
+            )
+        ):
+            return other, certainty
+        return text, score
+
+    def _latin_number_boundary(self, rgb, line, text, score):
+        """Require two independent readings of a missing space before capital I."""
+        if not re.search(r"[0-9]{2,}\s*1[A-Z]", text) or not text.isascii():
+            return text, score
+        crop = line.box.crop(rgb)
+        proposal, certainty = self._line(crop, "latin")
+        if (
+            certainty < max(0.94, score)
+            or not re.search(r"(?:^| )[0-9]{2,} I[A-Z]", proposal)
+            or proposal.replace(" ", "").replace("I", "1")
+            != text.replace(" ", "").replace("I", "1")
+        ):
+            return text, score
+        other, confidence = self._line(crop, "zh-CN")
+        if proposal == other and confidence >= 0.87:
+            return proposal, certainty
         return text, score
 
     def _arabic_numbers(self, rgb, line, text):
@@ -330,6 +623,10 @@ class MultilingualRecognizer:
             if result is not None:
                 return result
         model = "latin" if lang in LATIN else "zh-CN" if lang == "zh" else lang
+        if model == "auto" and bubble.orientation == "horizontal":
+            sign = self._angled_sign(rgb, bubble)
+            if sign:
+                return sign
         parts, scores = [], []
         for line in bubble.lines:
             crop = line.box.pad(2, rgb.shape[1], rgb.shape[0]).crop(rgb)
@@ -341,14 +638,28 @@ class MultilingualRecognizer:
                 crop = cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
             if model == "auto":
                 text, score = self._auto_line(crop)
+                if column is None:
+                    text, score = self._missing_letter(crop, text, score)
             else:
                 text, score = self._line(crop, model)
-                if column is not None and model in ("zh-CN", "zh-TW", "ko") and score < 0.93:
+                if (
+                    column is not None
+                    and model in ("zh-CN", "zh-TW", "ko")
+                    and (score < 0.93 or model == "ko" or (model == "zh-TW" and score < 0.985))
+                ):
                     row = _upright_row(column)
                     if row is not None:
                         other, other_score = self._line(row, model)
-                        if other_score > score:
+                        if other_score > score or (
+                            model == "ko"
+                            and other_score >= 0.96
+                            and other_score >= score - 0.025
+                            and len(re.findall("[가-힣]", other))
+                            >= len(re.findall("[가-힣]", text))
+                        ):
                             text, score, crop = other, other_score, row
+                    if model in ("ko", "zh-TW"):
+                        text, score = self._compact_column(column, model, text, score)
                 # A heavy outline can close the space between white capitals.
                 # Only accept word gaps if the letters and punctuation agree.
                 if model == "en" and text.isupper() and re.search(r"[A-Z]{6}", text):
@@ -373,6 +684,31 @@ class MultilingualRecognizer:
                     if other.casefold() == text.casefold() and other_score > score:
                         text, score = other, other_score
             source = script(text) if lang == "auto" else lang
+            if column is None and source == "ko":
+                margin = line.box.pad(5, rgb.shape[1], rgb.shape[0]).crop(rgb)
+                text, score = self._small_hangul(crop, line.box.crop(rgb), text, score, margin)
+            if (
+                model == "auto"
+                and column is None
+                and source in ("zh-CN", "zh-TW")
+                and 0.82 < score < 0.96
+                and re.fullmatch(r"[\u3400-\u9fff]{3,}", text)
+                and line.box.w > 1.9 * line.box.h
+            ):
+                # A tight row of Han characters on signage often has similar
+                # strokes. Change one glyph only when both readers agree.
+                strip = line.box.pad(1, rgb.shape[1], rgb.shape[0]).crop(rgb)
+                first, first_score = self._line(strip, "zh-TW")
+                if (
+                    len(first) == len(text)
+                    and first_score > score
+                    and sum(a != b for a, b in zip(text, first, strict=True)) == 1
+                ):
+                    other, certainty = self._line(strip, "zh-CN")
+                    if other == first and certainty >= score:
+                        text, score = other, min(first_score, certainty)
+            if column is None and source == "en" and "1" in text:
+                text, score = self._latin_number_boundary(rgb, line, text, score)
             if column is None and source == "tr":
                 text = _turkish_dots(text, crop)
             if column is None and source == "ar":
@@ -380,8 +716,15 @@ class MultilingualRecognizer:
                 text = self._arabic_question(crop, text)
             if source == "en" and len(bubble.lines) == 1 and column is None:
                 text, score = self._recheck_note(rgb, line, text, score)
-            if model in ("ko", "auto"):
+            if column is None and model in ("ko", "auto"):
                 text = _hangul_spaces(text, crop)
+            elif (
+                column is not None
+                and model == "ko"
+                and re.fullmatch(r"(?:[가-힣] ){2,}[가-힣]", text)
+            ):
+                # Cell gaps are line spacing, not evidence of word boundaries.
+                text = text.replace(" ", "")
             if text:
                 parts.append(text)
                 scores.append(score)

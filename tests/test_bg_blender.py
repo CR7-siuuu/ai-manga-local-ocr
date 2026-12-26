@@ -204,3 +204,20 @@ def test_connected_keyline_just_outside_detection(paper, ink, outline):
         rgb[29:70, x : x + 12] = ink
     result = decode_patch(rgb, box)
     assert np.array_equal(result, expected)
+
+
+def test_residual_check_is_restricted_to_flat_white_interiors():
+    from app.ocr.bg_blender import _finish_balloon
+
+    original = np.full((94, 46, 3), 254, np.uint8)
+    original[11:21, 12:20] = 40
+    original[37:44, 15:19] = 8
+    clean = original.copy()
+    clean[11:21, 12:20] = 254
+    repaired = _finish_balloon(original, clean)
+    assert (repaired == 254).all()
+    assert clean[40, 17, 0] == 8
+    assert _finish_balloon(original, repaired) is repaired
+    shaded = original.copy()
+    shaded[50:] = 205
+    assert _finish_balloon(shaded, clean) is clean

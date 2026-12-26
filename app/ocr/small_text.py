@@ -265,6 +265,54 @@ def refine(
     return remaining, separate
 
 
+def unlikely_reading(rgb: np.ndarray, box: Box, text: str, confidence: float) -> bool:
+    """Reject uncertain artwork fragments, never a verified speech balloon."""
+    letters = sum(c.isalnum() for c in text)
+    if not letters and all(c in ".。．…· " for c in text):
+        # Keep an unframed pause in the original art. Faint apparatus, motion
+        # lines and hatching are also commonly decoded as repeated periods.
+        return True
+    if 0 < letters <= 3 and confidence < 0.80 and min(box.w, box.h) < 60:
+        gray = box.crop(rgb)[:, :, 1]
+        # Tiny icons and low-contrast lines on a bright screen lack the
+        # darker stroke cores of printed letters. Framed text is exempt.
+        if np.mean(gray > 224) > 0.58 and np.mean(gray < 80) < 0.036:
+            return True
+    if letters and (
+        confidence >= 0.58
+        or (confidence >= 0.46 and letters >= 3 and text.isascii() and text.isalpha())
+    ):
+        return False
+    pixels = box.crop(rgb)[:: max(1, box.h // 48), :: max(1, box.w // 48)]
+    sample = pixels[:, :, 1]
+    # A saturated background can look white or black in a single channel.
+    # Use all channels for the paper test. Keep the edge test inexpensive.
+    paper = max(np.mean(pixels.min(axis=2) > 228), np.mean(pixels.max(axis=2) < 27))
+    if not letters:
+        # Noisy decoder loops, empty brackets and isolated punctuation on
+        # busy panel art would otherwise turn into large, opaque erasers.
+        return (
+            len(text) > 15
+            or not any(c in "?？!！…。.．" for c in text)
+            or (paper < 0.55 and (confidence < 0.46 or not any(c in "?？!！" for c in text)))
+        )
+    if confidence < 0.55 and not any(c.isalpha() for c in text):
+        return True
+    if paper < 0.52 and confidence < 0.55:
+        # Soft shading, an eye or a distant landscape can produce an
+        # accidental line. Check for the high-frequency edges of real ink.
+        plane = box.crop(rgb)[:, :, 1]
+        if plane.size < 300_000:
+            edges = np.abs(cv2.Laplacian(plane, cv2.CV_32F))
+            if np.mean(edges > 85) < 0.055 or np.std(sample) < 32:
+                return True
+    # Preserve short, legible names and stylized sound effects. Penalize low
+    # contrast on illustrated regions and uncertain single-symbol guesses.
+    return confidence < (0.32 if letters <= 2 else 0.24) or (
+        paper < 0.52 and (confidence < 0.40 or letters <= 2 or np.std(sample) < 39)
+    )
+
+
 def stray_mark(box: Box, paragraphs: list[Bubble]) -> bool:
     """Check only small neighboring marks that failed recognition."""
     for paragraph in paragraphs:

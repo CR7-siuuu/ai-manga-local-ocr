@@ -1,0 +1,28 @@
+<!DOCTYPE html><html lang="ko"><meta charset="utf-8"><title>작은 세로 대사와 모서리 검사</title>
+<style>
+*{box-sizing:border-box} body{margin:0;font:15px "Malgun Gothic",sans-serif;color:#192f30;background:#f3f5f2}
+main{width:826px;margin:auto;padding:26px 26px 22px}header{display:flex;align-items:baseline;justify-content:space-between}h1{letter-spacing:-.85px;margin:0 0 10px;font-size:23px}header small{font:600 13px Arial;color:#397568}
+section{background:#fff;display:grid;grid-template-columns:114px repeat(4,1fr);border-radius:10px;overflow:hidden}
+h2{font-size:14px;text-align:center;background:#e4eae5;padding:12px 0;margin:0}h2:nth-child(n+4){background:#225a51;color:white}
+p,footer{font-size:13px;color:#425e59;line-height:1.6;margin:0 0 17px}
+b{padding:26px 0 0 15px;letter-spacing:-.35px;font-size:14px;background:#fdfdfa}b small{display:block;margin-top:5px;font-weight:500;color:#63716d}
+b,figure{border-bottom:1px solid #dce5df}figure{margin:0;display:grid;place-items:center;padding:12px 0}figure div{background-size:1848px 2064px; background-repeat:no-repeat;}footer{margin:14px 0 0}
+</style>
+<main><header><h1>작은 계단형 말풍선 · 모서리 검사</h1><small>Local OCR 0.2.0　/　Chrome 4.0.0</small></header>
+<p>네 모서리에 붙인 세로 대사 8개입니다. 일본어 잔상을 확인하기 위해 가운데 두 열에서는 번역문을 숨겼습니다.</p>
+<section><h2>이미지 위치</h2><h2>원문</h2><h2>이전 지우기</h2><h2>수정 후 지우기</h2><h2>실제 번역</h2></section>
+<footer>Chrome 화면에서 각 모서리를 2배로 확대했습니다. 원본은 생성한 평가용 그림이며 번역에는 로컬 Gemma 4 12B를 사용했습니다.</footer>
+</main>
+<script>
+const grid=document.querySelector('section');
+const areas=[['왼쪽 위',65,140],['오른쪽 위',68,140],['왼쪽 아래',68,128],['오른쪽 아래',63,132]];
+const files=['corner-32','base-clean-corner-32','livefinal-clean-corner-32','corners-real-1'];
+window.ready=Promise.all(files.map(async f=>{const im=new Image;im.src=f+'.png';await im.decode()}));
+areas.forEach(([label,w,h],n)=>{
+let b=document.createElement('b'); b.innerHTML=label+'<small>'+w+' × '+h+' px</small>';grid.appendChild(b);
+for(let file of files){
+const fig=document.createElement('figure'),el=document.createElement('div');fig.appendChild(el);
+el.style.width=w*2+'px';el.style.height=h*2+'px';el.style.backgroundPosition=(n%2?'right':'left')+' '+(n>=2?'bottom':'top');el.style.backgroundImage='url("'+file+'.png")';grid.appendChild(fig)}
+});
+</script></html>
+

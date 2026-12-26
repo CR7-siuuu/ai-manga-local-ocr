@@ -1,12 +1,13 @@
 """Group text lines into bubbles without crossing panel and balloon outlines."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import reduce
 
 import cv2
 import numpy as np
 
 from app.ocr.detector import Box, Detection
+from app.ocr.labels import exclude_tails
 from app.schemas import Direction, Orientation
 
 
@@ -17,6 +18,15 @@ class Bubble:
     orientation: Orientation
     reading_order: int = 0
     inclined_paragraph: bool = False
+    # Inscribed text area for a curved balloon. Never use it as the erase box.
+    bubble_box: Box | None = None
+    erase_box: Box | None = None
+    # Retain the pixels attributed to a split reply. Cropping the page again
+    # around just this reply can miss the other half of the shared contour.
+    stack_box: Box | None = field(default=None, compare=False)
+    paper_slice: tuple[np.ndarray, np.ndarray, int, int] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     @property
     def score(self) -> float:
@@ -24,13 +34,23 @@ class Bubble:
 
     def japanese_crop(self) -> Box:
         """Keep the full erasure box but avoid a thin ruby overhang in the OCR crop."""
-        if self.orientation != "vertical" or len(self.lines) < 2:
+        if self.erase_box or self.orientation != "vertical" or len(self.lines) < 2:
             return self.box
         columns = [d.box for d in self.lines if d.box.h >= d.box.w * 1.3]
         if not columns:
             return self.box
         width = max(c.w for c in columns)
+        if len(columns) >= 3:
+            # A second detection may enclose multiple ordinary columns.
+            # Its width is not a valid reference for removing furigana.
+            typical = float(np.median([c.w for c in columns]))
+            if width > 1.9 * typical:
+                width = typical
         main_right = max(c.x2 for c in columns if c.w >= 0.55 * width)
+        # Removing the white margin of a rounded balloon can make a short
+        # full-size column look like a thin reading. Use its detection too.
+        if self.bubble_box and max(d.box.x2 for d in self.lines) - main_right > 0.7 * width:
+            return self.box
         # A small reading can be detected separately or joined to the first kanji.
         # Preserve the full height so short fragments of the column are retained.
         if 0.15 * width <= self.box.x2 - main_right <= 0.7 * width:
@@ -59,6 +79,33 @@ def _border(gray: np.ndarray, a: Box, b: Box, side_by_side: bool) -> bool:
         around = gray[max(a.y1, b.y1) : min(a.y2, b.y2), max(0, left.x2 - 3) : right.x1 + 3]
         return bool(np.mean(around > 165) > 0.15)
     return bool(np.ptp(np.mean(strip, axis=0)) > 95)
+
+
+def _other_paper(gray: np.ndarray, a: Box, b: Box) -> bool:
+    # A painted sign or tiny print on an illustrated book can touch the DB
+    # margin of a speech balloon. Require a strong paper difference as well
+    # as differing scales, so ordinary bold words stay with their sentence.
+    if min(a.w, b.w, a.h, b.h) < 6 or (
+        max(a.w, b.w) < 1.4 * min(a.w, b.w) and max(a.h, b.h) < 1.35 * min(a.h, b.h)
+    ):
+        return False
+
+    def sample(box):
+        return box.crop(gray)[:: max(1, box.h // 32), :: max(1, box.w // 32)]
+
+    aa, bb = sample(a), sample(b)
+    pale, white = sorted((np.mean(aa >= 236), np.mean(bb >= 236)))
+    if white > 0.58 and pale < 0.14:
+        return True
+    # Bright writing on black paper often touches a huge tilted effect.
+    # Require a strong scale difference and independent dark surfaces.
+    small, large = (aa, bb) if a.h < b.h else (bb, aa)
+    return (
+        max(a.h, b.h) > 3.0 * min(a.h, b.h)
+        and max(a.w, b.w) > 1.5 * min(a.w, b.w)
+        and np.mean(small <= 55) > 0.65
+        and np.mean(large <= 55) < 0.45
+    )
 
 
 def _adjacent(a: Box, b: Box, gray: np.ndarray) -> bool:
@@ -170,9 +217,16 @@ def sort_bubbles(bubbles: list[Bubble], direction: Direction, lang: str) -> list
                 bands[-1].append(bubble)
                 continue
         bands.append([bubble])
+
+    # A tall neighboring paragraph may put all levels of a stack in the
+    # same band. Sort them at the shared x coordinate, in top-to-bottom order.
+    def position(bubble):
+        bounds = bubble.stack_box or bubble.box
+        return -bounds.x2 if rtl else bounds.x1
+
     ordered = []
     for band in bands:
-        ordered.extend(sorted(band, key=lambda b: -b.box.x2 if rtl else b.box.x1))
+        ordered.extend(sorted(band, key=position))
     for i, bubble in enumerate(ordered):
         bubble.reading_order = i
     return ordered
@@ -186,6 +240,8 @@ def merge_detections(
     merge: bool = True,
 ) -> list[Bubble]:
     items = sorted(detections, key=lambda d: d.box.y1)
+    if merge and lang in ("ja", "zh-CN", "zh-TW", "auto"):
+        items = exclude_tails(items, rgb)
     parents = list(range(len(items)))
 
     def root(i):
@@ -202,7 +258,7 @@ def merge_detections(
                 b = items[j].box
                 if b.y1 - a.y2 > 2 * a.h:
                     break
-                if _adjacent(a, b, gray):
+                if _adjacent(a, b, gray) and not _other_paper(gray, a, b):
                     parents[root(j)] = root(i)
 
     groups: dict[int, list[Detection]] = {}
@@ -235,6 +291,25 @@ def is_sfx(bubble: Bubble, text: str, confidence: float, complex_bg: bool) -> bo
         return False
     letters = "".join(c for c in text if c.isalnum())
     length = len(letters)
+    # A short row of distinct ideographs on a shop sign or status board
+    # carries meaning, even when the lettering has a textured backdrop.
+    if (
+        confidence >= 0.72
+        and bubble.orientation == "horizontal"
+        and bubble.box.w > 1.85 * bubble.box.h
+        and len(set(letters)) >= 2
+        and all("\u3400" <= c <= "\u9fff" for c in letters)
+    ):
+        return False
+    if 4 <= length <= 12 and len(set(letters)) <= 2 and all("ァ" <= c <= "ヺ" for c in letters):
+        return True
+    if (
+        confidence >= 0.80
+        and 2 <= length <= 5
+        and len(set(letters)) > 1
+        and all("가" <= c <= "힣" for c in letters)
+    ):
+        return False
     # Short questions and ordinary kana replies can sit directly over art.
     # Keep the short-effect rule for katakana, emphatic sounds and repetitions.
     if confidence >= 0.8 and length:
@@ -250,4 +325,11 @@ def is_sfx(bubble: Bubble, text: str, confidence: float, complex_bg: bool) -> bo
             return False
     box = bubble.box
     extreme = max(box.w, box.h) > 9 * min(box.w, box.h)
+    if (
+        confidence < 0.62
+        and length <= 10
+        and bubble.orientation == "horizontal"
+        and 0.75 * box.w < box.h < 1.5 * box.w
+    ):
+        return True
     return length <= 3 or (length <= 6 and (confidence < 0.5 or extreme))

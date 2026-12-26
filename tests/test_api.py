@@ -42,7 +42,7 @@ def test_health_ready(api_client):
     assert body.headers["access-control-allow-origin"] == ORIGIN
     data = body.json()
     assert data["status"] == "ok" and data["models_ready"]
-    assert data["download_progress"] == 1 and data["version"] == "0.2.0"
+    assert data["download_progress"] == 1 and data["version"] == "0.2.1"
     assert data["device"] == "cpu" and "cpu" in data["available_providers"]
     assert data["engines"] == {
         "detector": "paddleocr-det-v4",
@@ -143,6 +143,21 @@ def test_extension_config(monkeypatch):
 )
 def test_invalid_payload(api_client, payload):
     assert api_client.post("/ocr", json=payload).status_code == 422
+
+
+def test_opt_in_counts_without_changing_ocr_body(api_client):
+    payload = {"image_base64": blank()}
+    headers = {"Origin": ORIGIN, "X-MT-Client": CLIENT}
+    for path in ("/ocr", "/ocr?diagnostics=1", "/ocr"):
+        result = api_client.post(path, headers=headers, json=payload)
+        assert result.status_code == 200
+        assert set(result.json()) == {"elapsed_ms", "blocks"}
+        assert result.json()["blocks"] == []
+        if "?" in path:
+            assert result.headers["X-MT-OCR-Counts"] == "detected=0,groups=0,recognized=0,sfx=0"
+            assert result.headers["Access-Control-Expose-Headers"] == "X-MT-OCR-Counts"
+        else:
+            assert "X-MT-OCR-Counts" not in result.headers
 
 
 def test_schema_defaults_and_coordinates():

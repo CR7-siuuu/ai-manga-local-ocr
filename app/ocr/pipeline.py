@@ -12,12 +12,22 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from app.config import Settings
-from app.ocr import bg_blender, captions, printed, slanted, small_text
+from app.ocr import (
+    balloon_recovery,
+    balloons,
+    bg_blender,
+    captions,
+    paper,
+    printed,
+    slanted,
+    small_text,
+)
 from app.ocr.detector import Box, Detection, Detector
+from app.ocr.labels import column_frame
 from app.ocr.languages import READERS
 from app.ocr.merger import Bubble, is_sfx, merge_detections, sort_bubbles, split_columns
-from app.ocr.recognizer_ja import JapaneseRecognizer
-from app.ocr.recognizer_ml import MultilingualRecognizer, script
+from app.ocr.recognizer_ja import JapaneseRecognizer, reread_japanese
+from app.ocr.recognizer_ml import MultilingualRecognizer, page_script, script
 from app.ocr.runtime import Session
 from app.ocr.slicer import detect_page
 from app.schemas import Block, OCRRequest, OCRResponse
@@ -65,6 +75,9 @@ class Trace:
     boxes: list[Box] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
     backgrounds_ms: list[float] = field(default_factory=list)
+    groups: int = 0
+    recognized: int = 0
+    skipped_sfx: int = 0
 
 
 def _plan_groups(raw, rgb, request):
@@ -134,8 +147,18 @@ class Pipeline:
     def device(self) -> str:
         return "directml" if any(s.device == "directml" for s in self.sessions.values()) else "cpu"
 
-    def _recognize(self, rgb: np.ndarray, bubble: Bubble, lang: str, vertical_page: bool, ms: dict):
+    def _recognize(
+        self,
+        rgb: np.ndarray,
+        bubble: Bubble,
+        lang: str,
+        vertical_page: bool,
+        ms: dict,
+        frame: Box | None = None,
+        ink: Box | None = None,
+    ):
         box = bubble.box
+        auto_column = lang == "auto" and bubble.orientation == "vertical"
         if lang == "auto" and (
             bubble.orientation == "vertical"
             or (
@@ -150,12 +173,58 @@ class Pipeline:
             ms["multilingual"] += (perf_counter() - start) * 1000
             if lang == "auto":
                 lang = script(text)
+                if (
+                    lang in ("zh-CN", "zh-TW")
+                    and 0.4 < score < 0.8
+                    and bubble.orientation == "horizontal"
+                    and len(bubble.lines) == 1
+                    and box.w > 1.8 * box.h
+                    and re.fullmatch(r"[\u3400-\u9fff]{2,8}", text)
+                ):
+                    # A light-on-tone kanji sign is often more legible to
+                    # the manga reader. Require agreement on its length and
+                    # at least one character before changing scripts.
+                    start = perf_counter()
+                    other, prob = self.ja.recognize(
+                        box.pad(2, rgb.shape[1], rgb.shape[0]).crop(rgb)
+                    )
+                    ms["japanese"] += (perf_counter() - start) * 1000
+                    if (
+                        prob >= 0.93
+                        and len(other) == len(text)
+                        and re.fullmatch(r"[\u3400-\u9fff]+", other)
+                        and any(a == b for a, b in zip(other, text, strict=True))
+                    ):
+                        return other, prob, "ja"
             if lang != "ja":
                 return text, score, lang
         start = perf_counter()
-        crop = bubble.japanese_crop().pad(2, rgb.shape[1], rgb.shape[0]).crop(rgb)
+        # Use the paper around a short label. Stretching a tight vertical crop
+        # to the recognizer's square input can turn a kanji into several kana.
+        if frame:
+            inset = max(1, round(frame.w * 0.05))
+            space = max(2, frame.w // 3)
+            crop_box = Box(
+                min(frame.x1 + inset, box.x1),
+                max(box.y1 - space, min(frame.y1 + inset, box.y1)),
+                max(frame.x2 - inset, box.x2),
+                min(box.y2 + space, max(frame.y2 - inset, box.y2)),
+            )
+        else:
+            crop_box = bubble.japanese_crop().pad(2, rgb.shape[1], rgb.shape[0])
+            if ink is not None and ink.y2 > box.y2 + 3:
+                crop_box = crop_box.union(ink.pad(2, rgb.shape[1], rgb.shape[0]))
+        crop = crop_box.crop(rgb)
         text, score = self.ja.recognize(crop)
+        if score < 0.85:
+            text, score = reread_japanese(rgb, bubble, text, score, self.ja.recognize)
         ms["japanese"] += (perf_counter() - start) * 1000
+        if auto_column:
+            start = perf_counter()
+            alternative = self.ml.vertical_alternative(rgb, bubble, text, score)
+            ms["multilingual"] += (perf_counter() - start) * 1000
+            if alternative:
+                return alternative
         return text, score, "ja"
 
     def run(self, request: OCRRequest, trace: Trace | None = None) -> OCRResponse:
@@ -169,7 +238,17 @@ class Pipeline:
         if refine:
             raw, paragraphs = small_text.refine(rgb, raw, self.detector.detect)
         detected = perf_counter()
-        groups, bands = _plan_groups(raw, rgb, request)
+        vertical_balloons = request.merge_boxes and request.source_lang in (
+            "auto",
+            "ja",
+            "zh-CN",
+            "zh-TW",
+        )
+        if vertical_balloons:
+            pending, singles, patches = balloon_recovery.partition(rgb, raw, self.detector.detect)
+        else:
+            pending = raw
+        groups, bands = _plan_groups(pending, rgb, request)
         if refine:
             separated = [
                 part
@@ -183,6 +262,29 @@ class Pipeline:
                 )
             groups = slanted.join_fragments(groups, rgb, bands)
             groups = [part for group in groups for part in captions.split_heading(rgb, group)]
+        if request.merge_boxes:
+            parts = paper.refine_groups(rgb, groups, bands, vertical=vertical_balloons)
+            if len(parts) != len(groups) or any(
+                a is not b for a, b in zip(parts, groups, strict=True)
+            ):
+                groups = sort_bubbles(parts, request.reading_direction, request.source_lang)
+        if vertical_balloons:
+            groups = balloons.refine(rgb, groups, request.reading_direction, request.source_lang)
+            groups = balloon_recovery.recover(
+                rgb,
+                groups,
+                self.detector.detect,
+                request.reading_direction,
+                request.source_lang,
+                patches,
+            )
+            if singles:
+                groups = sort_bubbles(
+                    groups + singles, request.reading_direction, request.source_lang
+                )
+            groups = balloon_recovery.short_replies(
+                rgb, groups, self.detector.detect, request.reading_direction, request.source_lang
+            )
         printed_rows = {}
         vertical_page = sum(b.orientation == "vertical" for b in groups) > len(groups) / 2
         ms = {
@@ -195,8 +297,41 @@ class Pipeline:
         }
         blocks = []
         erased = []
+        interiors = []
+        labels = []
+        if trace is not None:
+            trace.groups = len(groups)
+            trace.recognized = trace.skipped_sfx = 0
         for bubble in groups:
-            text, score, lang = self._recognize(rgb, bubble, request.source_lang, vertical_page, ms)
+            frame = None
+            if (
+                not bubble.bubble_box
+                and request.source_lang in ("ja", "zh-CN", "zh-TW", "auto")
+                and bubble.box not in bands
+            ):
+                frame = column_frame(rgb, bubble.box)
+                if frame is not None and bubble.orientation != "vertical":
+                    bubble = Bubble(bubble.box, bubble.lines, "vertical")
+            on_paper = bubble.box in bands
+            paper_mask = None
+            if (
+                request.merge_boxes
+                and request.include_bg_info
+                and bubble.orientation == "vertical"
+                and not (frame or bubble.bubble_box or on_paper)
+            ):
+                layout_start = perf_counter()
+                bubble.bubble_box, paper_mask = paper.typeset(rgb, bubble)
+                ms["merge"] += (perf_counter() - layout_start) * 1000
+            text, score, lang = self._recognize(
+                rgb,
+                bubble,
+                request.source_lang,
+                vertical_page,
+                ms,
+                frame,
+                paper_mask.ink if paper_mask else None,
+            )
             if not text:
                 continue
             if (
@@ -206,7 +341,6 @@ class Pipeline:
                 and small_text.stray_mark(bubble.box, paragraphs)
             ):
                 continue
-            on_paper = bubble.box in bands
             slope = None
             lettering = None
             if not on_paper and lang == "en" and request.source_lang in ("auto", "en"):
@@ -271,16 +405,62 @@ class Pipeline:
                 and text.endswith(("-", "–", "—"))
             ):
                 region = slanted.include_dash(rgb, bubble)
-            box = region.pad(max(5, min(10, thickness // 10)), width, height)
+            margin = (
+                balloons.erase_margin(region)
+                if bubble.bubble_box
+                else max(5, min(10, thickness // 10))
+            )
+            box = bubble.erase_box or region.pad(margin, width, height)
+            if (
+                request.merge_boxes
+                and request.include_bg_info
+                and bubble.orientation == "horizontal"
+                and not (
+                    frame or bubble.bubble_box or on_paper or lettering or bubble.inclined_paragraph
+                )
+            ):
+                bubble.bubble_box, paper_mask = paper.typeset(rgb, bubble)
+            if paper_mask is not None:
+                # Include a detached terminal mark, never the outline around it.
+                box = paper_mask.ink.pad(max(5, margin), width, height)
+                if paper_mask.exclamations and not text.rstrip().endswith(("!", "！")):
+                    point = "！" if lang in ("ja", "zh-CN", "zh-TW") else "!"
+                    text += point * paper_mask.exclamations
             if lettering is not None:
                 box = lettering.frame
             # The small final stop in vertical Japanese often lies just beyond
             # the last detected character. Keep it inside the opaque mask.
-            if lang == "ja" and bubble.orientation == "vertical" and text.endswith(("。", "、")):
+            if (
+                not bubble.bubble_box
+                and lang == "ja"
+                and bubble.orientation == "vertical"
+                and text.endswith(("。", "、"))
+            ):
                 extra = min(6, min(box.w, box.h) // 16)
                 box = box._replace(y2=min(height, box.y2 + extra))
+            if frame:
+                box = Box(
+                    max(frame.x1, box.x1),
+                    max(frame.y1, box.y1),
+                    min(frame.x2, box.x2),
+                    min(frame.y2, box.y2),
+                )
+            if (
+                request.merge_boxes
+                and not (on_paper or frame or bubble.bubble_box or lettering)
+                and small_text.unlikely_reading(rgb, region, text, confidence)
+            ):
+                ms["background"] += (perf_counter() - bg_start) * 1000
+                continue
+            if trace is not None:
+                trace.recognized += 1
             bg = bg_blender.classify(rgb, box)
-            candidate = not on_paper and is_sfx(bubble, text, confidence, bg.kind == "complex")
+            clipped = None
+            if paper_mask is not None and request.include_bg_patch:
+                clipped = paper.eraser(paper_mask, box, bg.kind == "complex")
+            candidate = not (on_paper or frame or bubble.bubble_box) and is_sfx(
+                bubble, text, confidence, bg.kind == "complex"
+            )
             skip = request.skip_sfx and candidate
             patch = None
             if on_paper:
@@ -293,6 +473,9 @@ class Pipeline:
                     round(y2 * height / 1000),
                 )
                 printed_rows.setdefault(bands[bubble.box], []).append((len(blocks), frame))
+            elif clipped is not None and not skip:
+                bg, patch = bg_blender.paper_patch(*clipped)
+                erased.append(box)
             elif (
                 not skip
                 and request.include_bg_info
@@ -314,11 +497,14 @@ class Pipeline:
                     group=bubble if use_rows else None,
                     prior=erased,
                     lettering=lettering,
+                    inside_balloon=bubble.bubble_box is not None and bubble.erase_box == box,
                 )
                 erased.append(box)
             duration = (perf_counter() - bg_start) * 1000
             ms["background"] += duration
             if skip:
+                if trace is not None:
+                    trace.skipped_sfx += 1
                 continue
             index = len(blocks)
             blocks.append(
@@ -327,6 +513,10 @@ class Pipeline:
                     reading_order=index,
                     text=text,
                     box_2d=normalize(box, width, height),
+                    label_box_2d=normalize(frame, width, height) if frame else None,
+                    bubble_box_2d=normalize(bubble.bubble_box, width, height)
+                    if bubble.bubble_box
+                    else None,
                     orientation=bubble.orientation,
                     confidence=confidence,
                     detected_lang=lang,
@@ -337,9 +527,44 @@ class Pipeline:
                     bg_patch_base64=patch,
                 )
             )
+            if request.include_bg_info and request.include_bg_patch:
+                if paper_mask is not None:
+                    mask = paper_mask.interior
+                    x, y = paper_mask.x, paper_mask.y
+                    interiors.append((Box(x, y, x + mask.shape[1], y + mask.shape[0]), mask))
+                elif (
+                    bubble.orientation == "horizontal"
+                    and not (frame or bubble.bubble_box or on_paper or lettering or skip)
+                    and (bg.kind == "solid" or 2 <= len(bubble.lines) <= 8)
+                ):
+                    labels.append((blocks[-1], box, region))
             if trace is not None:
                 trace.boxes.append(box)
                 trace.backgrounds_ms.append(duration)
+        if interiors and labels:
+            # Contact with another balloon is independent of reading order.
+            # Clip the sign after both foreground and background are known.
+            bg_start = perf_counter()
+            for block, box, source in labels:
+                if block.bg_type == "solid":
+                    result = paper.clip_label(box, source, interiors)
+                    if result is None:
+                        continue
+                    room, alpha = result
+                    color = np.frombuffer(bytes.fromhex(block.bg_color[1:]), dtype=np.uint8)
+                else:
+                    plate = paper.dark_sign(rgb, box, source, interiors)
+                    if plate is None:
+                        continue
+                    room, alpha, color = plate
+                bg, block.bg_patch_base64 = bg_blender.paper_patch(alpha, color)
+                block.bg_type = bg.kind
+                block.bg_color = bg.color
+                block.text_color = bg.text_color
+                block.bubble_box_2d = normalize(room, width, height)
+            ms["background"] += (perf_counter() - bg_start) * 1000
+        if request.source_lang == "auto":
+            page_script(blocks)
         if printed_rows:
             bg_start = perf_counter()
             _finish_printed_rows(rgb, printed_rows, blocks, trace)

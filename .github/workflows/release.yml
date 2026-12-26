@@ -133,8 +133,7 @@ jobs:
             3. Allow the first model download (~220 MB). When the tray or menu bar dot turns green, enable Local OCR in the extension.
 
             These builds are not publisher-signed or notarized. Continue only if you trust the release and verified the hash.
-            - Windows SmartScreen — Windows의 PC 보호 → 추가 정보 → 실행 (More info → Run anyway).
-            - macOS Gatekeeper — Try opening the app once, then System Settings → Privacy & Security → Open Anyway and confirm.
+            - Open Engine → Try a local translation in extension 4.0.0. Install a translation model separately for Ollama or LM Studio.
             - Stop if the OS reports malware, damage, or a policy block. Do not turn off system protection.
 
             [한국어 설치 안내 및 기기 설정](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md)

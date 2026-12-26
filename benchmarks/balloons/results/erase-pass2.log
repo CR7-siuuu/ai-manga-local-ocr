@@ -1,0 +1,26 @@
+base whole-24 [1201, 580, 580, 0, 0] diff 0.0 1
+base whole-32 [2013, 0, 0, 0, 0] diff 0.0 1
+base whole-45 [3706, 0, 0, 0, 0] diff 0.0 1
+base whole-64 [7118, 0, 0, 0, 0] diff 0.0 1
+base touch-24 [1195, 580, 580, 386, 386] diff 0.0 13
+base touch-32 [1982, 158, 158, 600, 600] diff 0.0001 16
+base touch-45 [3733, 0, 0, 0, 0] diff 0.0003 10
+base touch-64 [7133, 0, 0, 0, 0] diff 0.0 1
+base corner-24 [1187, 434, 434, 0, 0] diff 0.0 1
+base corner-32 [1987, 539, 539, 0, 0] diff 0.0 1
+base corner-45 [3728, 57, 57, 0, 0] diff 0.0 1
+base corner-64 [7131, 0, 0, 0, 0] diff 0.0 2
+TOTAL base [42114.  2348.  2348.   986.   986.]
+pass2 whole-24 [1201, 0, 0, 0, 0] diff 0.0 1
+pass2 whole-32 [2013, 0, 0, 0, 0] diff 0.0 1
+pass2 whole-45 [3706, 0, 0, 0, 0] diff 0.0 1
+pass2 whole-64 [7118, 0, 0, 0, 0] diff 0.0 1
+pass2 touch-24 [1195, 0, 0, 0, 0] diff 0.0 0
+pass2 touch-32 [1982, 0, 0, 0, 0] diff 0.0 1
+pass2 touch-45 [3733, 0, 0, 0, 0] diff 0.0 1
+pass2 touch-64 [7133, 0, 0, 0, 0] diff 0.0 1
+pass2 corner-24 [1187, 0, 0, 0, 0] diff 0.0 0
+pass2 corner-32 [1987, 0, 0, 0, 0] diff 0.0 1
+pass2 corner-45 [3728, 0, 0, 0, 0] diff 0.0 1
+pass2 corner-64 [7131, 0, 0, 0, 0] diff 0.0 1
+TOTAL pass2 [42114.     0.     0.     0.     0.]

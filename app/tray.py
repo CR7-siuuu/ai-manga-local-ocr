@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import logging
+import multiprocessing
 import os
 import signal
 import socket
@@ -18,6 +19,7 @@ from typing import Literal
 import uvicorn
 from PIL import Image, ImageDraw
 
+from app import launcher
 from app.cli import parse_args, startup_settings
 from app.config import APP_NAME, Device, Settings, load_user_config, save_user_config
 from app.schemas import Health
@@ -78,7 +80,7 @@ class ManagedServer:
             sock.bind((self.host, self.settings.port))
             from app.main import create_app
 
-            self.app = create_app(self.settings)
+            self.app = create_app(self.settings, idle_seconds=180, isolated=sys.platform == "win32")
             config = uvicorn.Config(
                 self.app,
                 host=self.host,
@@ -242,6 +244,19 @@ def run_tray(controller: TrayController) -> None:
             log.exception("Could not change Start with Windows")
             notify("Could not change Start with Windows. Check your account permissions.")
 
+    def launch_checked(_):
+        try:
+            return launcher.enabled()
+        except OSError:
+            return False
+
+    def toggle_launch():
+        try:
+            launcher.set_enabled(not launcher.enabled())
+        except OSError:
+            log.exception("Could not change browser launch")
+            notify("Could not change Enable browser launch. Check server.log.")
+
     menu = Menu(
         MenuItem(lambda _: status.summary, None, enabled=False),
         Menu.SEPARATOR,
@@ -267,6 +282,12 @@ def run_tray(controller: TrayController) -> None:
             checked=startup_checked,
             visible=sys.platform == "win32",
         ),
+        MenuItem(
+            "Enable browser launch",
+            toggle_launch,
+            checked=launch_checked,
+            visible=launcher.supported(),
+        ),
         Menu.SEPARATOR,
         MenuItem("Quit", lambda: commands.put(None)),
     )
@@ -276,8 +297,32 @@ def run_tray(controller: TrayController) -> None:
         if icon.HAS_NOTIFICATION:
             try:
                 icon.notify(message[:255], TITLE)
+                return True
             except Exception:
                 log.warning("Tray notification failed", exc_info=True)
+        return False
+
+    def first_run_notice():
+        if not launcher.supported():
+            return
+        marker = settings.data_dir / ".startup-tip-v1"
+        try:
+            if marker.exists() or (startup_checked(None) and launch_checked(None)):
+                return
+            import ctypes
+
+            korean = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x12
+            message = (
+                "트레이 아이콘을 우클릭하세요. 로그인 때 OCR을 켜려면 Start with Windows, "
+                "브라우저에서 OCR과 Ollama를 실행하려면 Enable browser launch를 선택하세요."
+                if korean
+                else "Right-click the tray icon. Choose Start with Windows to run OCR at sign-in "
+                "or Enable browser launch to let browser links start OCR and Ollama."
+            )
+            if notify(message):
+                marker.touch()
+        except OSError:
+            log.warning("Could not save startup notice", exc_info=True)
 
     def update(current):
         nonlocal status
@@ -294,6 +339,8 @@ def run_tray(controller: TrayController) -> None:
         try:
             dispatch(update, status)
             controller.start()
+            if not controller.server.error:
+                dispatch(first_run_notice)
             previous = None
             while True:
                 current = controller.status()
@@ -350,16 +397,30 @@ def run_headless(server: ManagedServer, shutdown_file: Path | None = None) -> in
 
 
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    browser = argv[:1] == [launcher.FLAG]
+    if browser:
+        try:
+            action = launcher.target(argv)
+            if action == "ollama":
+                return 0 if launcher.start_ollama() else 1
+            if action != "ocr":
+                return 2
+        except OSError:
+            return 1
+        argv = []
     args = parse_args(argv, desktop=True)
     try:
         cfg = startup_settings(args)
+        if browser and launcher.port_busy(cfg.port):
+            return 0
         if args.no_tray:
             return run_headless(ManagedServer(cfg), args.shutdown_file)
         run_tray(TrayController(cfg))
         return 0
     except Exception as exc:
         log.exception("Startup failed")
-        if not args.no_tray and sys.platform == "win32":
+        if not browser and not args.no_tray and sys.platform == "win32":
             import ctypes
 
             ctypes.windll.user32.MessageBoxW(None, str(exc), TITLE, 0x10)
@@ -367,4 +428,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     raise SystemExit(main())

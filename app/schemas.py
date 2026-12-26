@@ -40,6 +40,9 @@ class Health(BaseModel):
     available_providers: list[str]
     engines: dict[str, str]
     models_ready: bool
+    models_loaded: bool = False
+    browser_launch: bool | None = None
+    ollama_installed: bool | None = None
     download_progress: Fraction
     supported_langs: list[str] = Field(default_factory=lambda: SUPPORTED_LANGUAGES.copy())
 
@@ -69,6 +72,14 @@ class Block(BaseModel):
     bg_color: Color | None = None
     text_color: Literal["#000000", "#ffffff"] | None = None
     bg_patch_base64: str | None = None
+    # Interior of a framed vertical label. box_2d remains the erase rectangle.
+    label_box_2d: list[Coordinate] | None = Field(
+        None, min_length=4, max_length=4, exclude_if=lambda v: v is None
+    )
+    # A curved balloon can have a smaller usable width than the detected ink.
+    bubble_box_2d: list[Coordinate] | None = Field(
+        None, min_length=4, max_length=4, exclude_if=lambda v: v is None
+    )
     # Optional hint for a single row of printed text. Older clients can keep
     # using the black/white contrast fallback in text_color.
     print_ink: Color | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -78,6 +89,14 @@ class Block(BaseModel):
         y1, x1, y2, x2 = self.box_2d
         if y1 >= y2 or x1 >= x2:
             raise ValueError("Empty or inverted box")
+        if self.label_box_2d is not None:
+            t, lft, b, rgt = self.label_box_2d
+            if not (t <= y1 < y2 <= b and lft <= x1 < x2 <= rgt):
+                raise ValueError("Label does not contain its text")
+        if self.bubble_box_2d is not None:
+            t, lft, b, rgt = self.bubble_box_2d
+            if max(t, y1) >= min(b, y2) or max(lft, x1) >= min(rgt, x2):
+                raise ValueError("Balloon must overlap its text")
         if self.bg_patch_base64 is not None and (
             self.bg_type != "complex"
             or not self.bg_patch_base64.startswith("data:image/webp;base64,")

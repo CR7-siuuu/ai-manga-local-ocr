@@ -85,6 +85,11 @@ class ChatCancellation:
                 raise LLMOffline
             self._socket = sock
 
+    @property
+    def cancelled(self) -> bool:
+        with self._lock:
+            return self._closed
+
     def cancel(self) -> None:
         with self._lock:
             self._closed = True
@@ -135,6 +140,8 @@ def _request(
             if 300 <= status < 400:
                 raise LLMOffline
             raw = response.read(_MAX_RESPONSE + 1)
+            if cancel is not None and cancel.cancelled:
+                raise LLMOffline
             if len(raw) > _MAX_RESPONSE:
                 raise LLMOffline
     except (OSError, HTTPException, ValueError):

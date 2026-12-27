@@ -50,13 +50,16 @@ def client():
 @pytest.fixture
 def upstream():
     """An actual TCP server that enforces an even stricter Origin policy than Ollama."""
-    state = SimpleNamespace(requests=[], status=200, raw=None, on_pull=None)
+    state = SimpleNamespace(requests=[], status=200, raw=None, on_pull=None, on_chat=None)
 
     class Handler(BaseHTTPRequestHandler):
         def respond(self):
             headers = {k.lower(): v for k, v in self.headers.items()}
             content = self.rfile.read(int(headers.get("content-length", 0)))
             state.requests.append((self.command, self.path, headers, content))
+            if self.path == "/v1/chat/completions" and state.on_chat:
+                state.on_chat(self)
+                return
             if self.path == "/api/pull" and state.on_pull:
                 state.on_pull(self)
                 return
@@ -729,10 +732,53 @@ def test_lifespan_shutdown_cancels_pull(pull_stream):
     assert result["state"] == "cancelled" and result["error"] is None
 
 
+@pytest.mark.parametrize("headers_sent", [True, False])
+def test_cancel_one_chat_interrupts_the_upstream_read(upstream, headers_sent):
+    started, closed = threading.Event(), threading.Event()
+
+    def hang(handler):
+        if headers_sent:
+            handler.send_response(200)
+            handler.send_header("Content-Length", "100")
+            handler.end_headers()
+            handler.wfile.write(b"{")
+        started.set()
+        handler.connection.settimeout(4)
+        try:
+            if not handler.connection.recv(1):
+                closed.set()
+        except ConnectionResetError:
+            closed.set()
+
+    upstream.on_chat = hang
+    stop = bridge.ChatCancellation()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(bridge.chat, upstream.url, None, PAYLOAD, stop)
+        assert started.wait(2)
+        upstream.on_chat = None
+        try:
+            assert bridge.chat(upstream.url, None, PAYLOAD)["status"] == 200
+        finally:
+            stop.cancel()
+        assert closed.wait(2)
+        with pytest.raises(bridge.LLMOffline):
+            job.result(2)
+        stop.cancel()
+    assert len(upstream.requests) == 2
+
+
+def test_cancelled_chat_submits_no_prompt_during_connect(upstream):
+    stop = bridge.ChatCancellation()
+    stop.cancel()
+    with pytest.raises(bridge.LLMOffline):
+        bridge.chat(upstream.url, None, PAYLOAD, stop)
+    assert not upstream.requests
+
+
 def test_offline_errors_and_timeouts_do_not_leak(client, monkeypatch, caplog):
     timeouts = []
 
-    def offline(request, timeout):
+    def offline(request, timeout, cancel=None):
         timeouts.append(timeout)
         raise TimeoutError(f"{KEY} {PROMPT}")
 

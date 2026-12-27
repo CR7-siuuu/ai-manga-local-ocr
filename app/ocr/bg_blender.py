@@ -404,6 +404,38 @@ def spread_color(roi, known, min_support=0.2):
     return color
 
 
+def refine_shading(roi, inside, mask, field):
+    """Recover bands of shading hidden by a tight balloon's stroke margin."""
+    if mask.size > 180_000:
+        return field
+    r, g, b = cv2.split(cv2.absdiff(roi, field))
+    delta = cv2.max(cv2.max(r, g), b)
+    strong = mask & (delta > 56)
+    count = int(mask.sum())
+    if not 0.12 * count < strong.sum() < 0.68 * count:
+        return field
+    # A white outline against dark lettering can also form a narrow band.
+    # Keep the conservative estimate for ink with two opposite polarities.
+    gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)[strong != 0]
+    if min(np.count_nonzero(gray < 50), np.count_nonzero(gray > 220)) > 0.03 * len(gray):
+        return field
+    protected = cv2.dilate(strong, None)
+    free = mask & (protected == 0)
+    band = cv2.morphologyEx(free & (delta > 24), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    if band.sum() < max(12, 0.018 * free.sum()):
+        return field
+    # Hold the source shading fixed. Diffuse only across the remaining
+    # strokes. Never copy exterior samples or enlarge the erase mask.
+    known = inside & ((mask == 0) | (protected == 0))
+    fixed = roi.astype(np.float32)
+    smooth = field.astype(np.float32)
+    for _ in range(24):
+        cv2.copyTo(fixed, known, smooth)
+        cv2.blur(smooth, (3, 3), dst=smooth)
+    cv2.copyTo(fixed, known, smooth)
+    return np.rint(smooth).astype(np.uint8)
+
+
 def _outlined_ink(roi, outside, short, *, sparse):
     """Find keylined glyphs lost in tone, or printed next to a dark rule."""
     if short < 20 or outside.size > 600_000 or not outside.any():
@@ -687,8 +719,12 @@ def _encode_patch(clean, lossless, alpha=None):
 
 def paper_patch(alpha: np.ndarray, color: np.ndarray) -> tuple[Background, str]:
     """A lossless transparent patch leaves the panel art and balloon edge intact."""
-    solid = np.empty((*alpha.shape, 3), np.uint8)
-    solid[:] = color
+    solid = np.broadcast_to(color, (*alpha.shape, 3)).astype(np.uint8)
+    if color.ndim == 3:
+        visible = solid[alpha > 0]
+        color = np.median(visible if len(visible) else solid.reshape(-1, 3), axis=0).astype(
+            np.uint8
+        )
     bg = Background("complex", "#{:02x}{:02x}{:02x}".format(*color), contrast_color(color))
     return bg, _encode_patch(solid, True, alpha)
 
@@ -722,16 +758,31 @@ def make_patch(
     lettering: captions.Lettering | None = None,
     inside_balloon: bool = False,
 ) -> str:
-    def encode(clean, lossless):
-        return _encode_patch(clean, lossless, _corner_alpha(rgb, box, clean, prior))
+    clean, lossless = restore_pixels(
+        rgb, box, slope=slope, group=group, lettering=lettering, inside_balloon=inside_balloon
+    )
+    return encode_repair(rgb, box, clean, lossless, prior)
 
+
+def encode_repair(rgb, box, clean, lossless, prior, protected=None):
+    alpha = _corner_alpha(rgb, box, clean, prior)
+    if protected is not None and protected.any():
+        if alpha is None:
+            alpha = np.full(clean.shape[:2], 255, np.uint8)
+        alpha[protected] = 0
+        lossless = True
+    return _encode_patch(clean, lossless, alpha)
+
+
+def restore_pixels(rgb, box, *, slope=None, group=None, lettering=None, inside_balloon=False):
+    """Keep source resolution through mask validation and encode only once."""
     if lettering is not None:
-        return encode(_erase_keyline(box.crop(rgb), lettering.mask, lettering.size), True)
+        return _erase_keyline(box.crop(rgb), lettering.mask, lettering.size), True
     if slope is not None and min(box.w, box.h) >= 20:
         region = box.crop(rgb)
         tilted = _slanted_mask(region, slope)
         if tilted is not None:
-            return encode(cv2.inpaint(region, tilted, 3, cv2.INPAINT_TELEA), True)
+            return cv2.inpaint(region, tilted, 3, cv2.INPAINT_TELEA), True
     padded = box.pad(12, rgb.shape[1], rgb.shape[0])
     roi = padded.crop(rgb)
     x, y = box.x1 - padded.x1, box.y1 - padded.y1
@@ -787,4 +838,4 @@ def make_patch(
     if inside_balloon:
         output = _finish_balloon(box.crop(rgb), output)
         lossless = True
-    return encode(output, lossless)
+    return output, lossless

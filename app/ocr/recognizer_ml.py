@@ -7,7 +7,8 @@ from difflib import SequenceMatcher
 import cv2
 import numpy as np
 
-from app.ocr import small_text
+from app.ocr import latin_column, small_text
+from app.ocr.detector import Detection
 from app.ocr.languages import LATIN, SCRIPTS, latin_language
 from app.ocr.merger import Bubble
 from app.ocr.runtime import Session
@@ -57,6 +58,44 @@ def _hangul_spaces(text: str, crop: np.ndarray) -> str:
     return "".join((" " if i in spaces and i else "") + c for i, c in enumerate(text))
 
 
+def _capital_spaces(text: str, crop: np.ndarray) -> str:
+    """Confirm word gaps in a short row of capitals without guessing letters."""
+    if not re.fullmatch(r"[A-Z ]{4,40}[,.!?]?", text):
+        return text
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    if np.mean(ink != 0) > 0.5:
+        ink = 255 - ink
+    stats = cv2.connectedComponentsWithStats(ink)[2][1:]
+    bodies = sorted((int(x), int(x + w), h) for x, _, w, h, _ in stats if h >= 0.42 * len(ink))
+    indices = [i for i, c in enumerate(text) if c.isalpha()]
+    if len(bodies) != len(indices) or len(bodies) < 2:
+        return text
+    limit = 0.43 * np.median([h for _, _, h in bodies])
+    gaps = {
+        indices[i]
+        for i in range(1, len(bodies))
+        if bodies[i][0] - bodies[i - 1][1] > limit and text[indices[i] - 1] != " "
+    }
+    return "".join((" " if i in gaps else "") + c for i, c in enumerate(text))
+
+
+def _wrapped_english(parts: list[str]) -> str:
+    """Join line-end hyphens, preserving compound words and interrupted speech."""
+    result = ""
+    for part in parts:
+        if re.search(r"[A-Za-z]{3}-$", result) and re.match(r"[A-Za-z]{2}", part):
+            # Plain compounds keep their hyphen. A suffix after a line break
+            # belongs to its word (e.g. "impres-" followed by "sive,").
+            suffix = r"(?:sive|tion|sion|ment|ness|ing|able|ible|ally|fully|ous|tive)\b"
+            if re.match(suffix, part, re.IGNORECASE):
+                result = result[:-1]
+        elif result:
+            result += " "
+        result += part
+    return result
+
+
 def _turkish_dots(text: str, crop: np.ndarray) -> str:
     """Distinguish i, ı and İ only when letter bodies align one-to-one."""
     if "i" not in text or not all(c.isalpha() or c in " .,!?" for c in text):
@@ -90,8 +129,30 @@ def _turkish_dots(text: str, crop: np.ndarray) -> str:
     return "".join(result)
 
 
+def _overlapping_words(lines: list[Detection]) -> list[Detection]:
+    """Read overlapping English word crops just once on their common baseline."""
+    rows: list[Detection] = []
+    for line in lines:
+        if rows:
+            previous = rows[-1]
+            a, b = previous.box, line.box
+            overlap = min(a.x2, b.x2) - max(a.x1, b.x1)
+            height = max(a.h, b.h)
+            center_gap = abs((a.y1 + a.y2) - (b.y1 + b.y2)) / 2
+            if (
+                center_gap <= 0.21 * height
+                and overlap >= 0.12 * height
+                and max(a.w, b.w) >= 1.5 * height
+                and a.union(b).w <= 25 * height
+            ):
+                rows[-1] = Detection(a.union(b), max(previous.score, line.score))
+                continue
+        rows.append(line)
+    return rows
+
+
 def _upright_row(column: np.ndarray) -> np.ndarray | None:
-    """Reflow well-separated upright CJK glyphs without rotating their strokes."""
+    """Reflow well-separated upright glyphs without rotating their strokes."""
     gray = cv2.cvtColor(column, cv2.COLOR_RGB2GRAY)
     _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
     width = gray.shape[1]
@@ -423,6 +484,22 @@ class MultilingualRecognizer:
                 return wider, prob
         return text, score
 
+    def confirm_kanji_label(self, crop, text):
+        """Recover a compact kanji sign read as lookalike kana by the manga reader."""
+        if not {"zh-CN", "zh-TW"} <= self.sessions.keys():
+            return None
+        first, score = self._line(crop, "zh-TW")
+        if (
+            score < 0.963
+            or len(first) != len(text)
+            or not re.fullmatch(r"[\u3400-\u9fff]{2,6}", first)
+        ):
+            return None
+        other, confidence = self._line(crop, "zh-CN")
+        if first == other and confidence >= 0.94:
+            return first, min(score, confidence)
+        return None
+
     def _compact_column(self, column, model, text, score):
         # A two-pixel margin is substantial on a 12-pixel kanji. Require a
         # second cut to agree, or a material improvement in script confidence.
@@ -627,8 +704,41 @@ class MultilingualRecognizer:
             sign = self._angled_sign(rgb, bubble)
             if sign:
                 return sign
+        # A vertical sign may contain upright letters, not a rotated word.
+        # Reflow only a regular stack with a confident one-letter-per-cell
+        # reading. Keep the usual rotated-line reader for sideways lettering.
+        if (
+            model in ("en", "latin", "ru")
+            and bubble.orientation == "vertical"
+            and 3.2 * bubble.box.w <= bubble.box.h <= 32 * bubble.box.w
+        ):
+            column = bubble.box.pad(2, rgb.shape[1], rgb.shape[0]).crop(rgb)
+            if np.median(column) < 115:
+                column = 255 - column
+            row = _upright_row(column)
+            if row is not None and row.shape[1] >= 3 * column.shape[1]:
+                text, score = self._line(row, model)
+                if model == "en" and score < 0.86 and "latin" in self.sessions:
+                    # Sparse upright signs confuse the English model's case.
+                    # Require agreement on spelling as well as the cell count.
+                    other, certainty = self._line(row, "latin")
+                    if (
+                        certainty >= 0.95
+                        and other.replace(" ", "").casefold() == text.replace(" ", "").casefold()
+                    ):
+                        text, score = other, certainty
+                if (
+                    score >= 0.86
+                    and len(text.replace(" ", "")) * column.shape[1] == row.shape[1]
+                    and text.replace(" ", "").isalpha()
+                ):
+                    return text, score
         parts, scores = [], []
-        for line in bubble.lines:
+        stacked = bool(bubble.stack_box and bubble.bubble_box and bubble.paper_slice)
+        lines = bubble.lines
+        if model == "en" and bubble.orientation == "horizontal" and not bubble.inclined_paragraph:
+            lines = _overlapping_words(lines)
+        for line in lines:
             crop = line.box.pad(2, rgb.shape[1], rgb.shape[0]).crop(rgb)
             if np.mean(crop[[0, -1]]) < 115:
                 crop = 255 - crop
@@ -707,6 +817,8 @@ class MultilingualRecognizer:
                     other, certainty = self._line(strip, "zh-CN")
                     if other == first and certainty >= score:
                         text, score = other, min(first_score, certainty)
+            if stacked and source == "en" and column is None:
+                text = _capital_spaces(text, crop)
             if column is None and source == "en" and "1" in text:
                 text, score = self._latin_number_boundary(rgb, line, text, score)
             if column is None and source == "tr":
@@ -746,4 +858,10 @@ class MultilingualRecognizer:
             if model.startswith("zh") or script("".join(parts)) in ("zh-CN", "zh-TW", "ja")
             else " "
         )
-        return separator.join(parts), float(np.mean(scores)) if scores else 0.0
+        text = _wrapped_english(parts) if stacked and model == "en" else separator.join(parts)
+        confidence = float(np.mean(scores)) if scores else 0.0
+        if model == "en" and bubble.orientation == "vertical" and "latin" in self.sessions:
+            check = latin_column.reread(rgb, bubble, text, confidence, self._line)
+            if check:
+                text, confidence, bubble.display_sound = check
+        return text, confidence

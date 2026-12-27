@@ -59,13 +59,50 @@ def normalize_loopback_llm_url(raw_url: str) -> str:
     return f"http://{authority}{path or '/v1'}"
 
 
+def _interrupt_read(sock: socket.socket) -> None:
+    with suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+    # A response makefile keeps the Windows handle alive even after close().
+    # On other systems only use shutdown so a poll cannot race a reused fd.
+    if sys.platform == "win32":
+        with suppress(OSError):
+            handle = sock.detach()
+            if handle != -1:
+                socket.close(handle)
+
+
+class ChatCancellation:
+    """Own only the socket of this request, even if a tab closes while connecting."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._closed = False
+        self._socket: socket.socket | None = None
+
+    def attach(self, sock: socket.socket) -> None:
+        with self._lock:
+            if self._closed:
+                raise LLMOffline
+            self._socket = sock
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._socket is not None:
+                _interrupt_read(self._socket)
+                self._socket = None
+
+
 @contextmanager
-def _open_loopback(request: Request, timeout: float):
+def _open_loopback(request: Request, timeout: float, cancel: ChatCancellation | None = None):
     """Open one urllib request directly, without proxies, redirects or retries."""
     # urllib's default HTTPHandler forces Connection: close, which can reset a
     # Windows loopback connection before the caller has read the response.
     port = urlsplit(request.full_url).port
     with closing(HTTPConnection("127.0.0.1", port, timeout=timeout)) as connection:
+        if cancel is not None:
+            connection.connect()
+            cancel.attach(connection.sock)
         connection.request(
             request.get_method(), request.selector, request.data, dict(request.header_items())
         )
@@ -74,7 +111,11 @@ def _open_loopback(request: Request, timeout: float):
 
 
 def _request(
-    base_url: str, api_key: str | None, timeout: float, payload: dict | None = None
+    base_url: str,
+    api_key: str | None,
+    timeout: float,
+    payload: dict | None = None,
+    cancel: ChatCancellation | None = None,
 ) -> tuple[int, object]:
     base = normalize_loopback_llm_url(base_url)
     # Never copy browser headers (especially Origin) or log request/response data.
@@ -89,7 +130,7 @@ def _request(
         headers["Content-Type"] = "application/json"
     request = Request(base + endpoint, data=data, headers=headers)
     try:
-        with _open_loopback(request, timeout=timeout) as response:
+        with _open_loopback(request, timeout=timeout, cancel=cancel) as response:
             status = response.status
             if 300 <= status < 400:
                 raise LLMOffline
@@ -126,8 +167,10 @@ def list_models(base_url: str, api_key: str | None = None, timeout: float = 5) -
     return {"status": status, "models": _model_ids(body), "body": body}
 
 
-def chat(base_url: str, api_key: str | None, payload: dict) -> dict:
-    status, body = _request(base_url, api_key, 90, payload)
+def chat(
+    base_url: str, api_key: str | None, payload: dict, cancel: ChatCancellation | None = None
+) -> dict:
+    status, body = _request(base_url, api_key, 90, payload, cancel)
     return {"status": status, "body": body}
 
 
@@ -300,17 +343,7 @@ def cancel_pull() -> dict:
             job.cancel_event.set()
             job.snapshot.update(state="cancelled", error=None)
             if job.sock is not None:
-                with suppress(OSError):
-                    job.sock.shutdown(socket.SHUT_RDWR)
-                # The response's makefile() defers socket.close(). On Windows the
-                # timed read can still be waiting in select() until the handle closes.
-                # On POSIX/macOS, closing an fd from another thread can race with
-                # poll() and leave the reader blocked; SHUT_RDWR alone wakes it.
-                if sys.platform == "win32":
-                    with suppress(OSError):
-                        handle = job.sock.detach()
-                        if handle != -1:
-                            socket.close(handle)
+                _interrupt_read(job.sock)
         return job.snapshot.copy()
 
 

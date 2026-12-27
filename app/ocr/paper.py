@@ -7,7 +7,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from app.ocr import balloons
+from app.ocr import balloons, bg_blender, scene_edge
 from app.ocr.balloon_rank import predict
 from app.ocr.detector import Box, Detection
 from app.ocr.merger import Bubble
@@ -21,6 +21,7 @@ class PaperMask(NamedTuple):
     y: int
     color: np.ndarray
     exclamations: int = 0
+    field: np.ndarray | None = None
 
 
 def _compact_region(mask, ink, x, y):
@@ -653,7 +654,7 @@ def _stop_before_rule(ink, box):
     return None
 
 
-def _paper(rgb, box, *, heading=False):
+def _paper(rgb, box, *, heading=False, shared=False):
     """No reliance on image-wide proportions, which vary with reader zoom and gutters."""
     height, width = rgb.shape[:2]
     if min(box.w, box.h) < 6 or max(box.w, box.h) > 900:
@@ -681,7 +682,10 @@ def _paper(rgb, box, *, heading=False):
             continue
         local = balloons._offset(box, -x, -y)
         core = local.pad(0, w, h)
-        if core.w <= 0 or core.h <= 0 or core.crop(inside).sum() < 0.80 * box.w * box.h:
+        # The empty corners of a diagonal pair are outside the paper.
+        # Only the joint detector can use the whole contour in that case.
+        coverage = 0.58 if shared else 0.80
+        if core.w <= 0 or core.h <= 0 or core.crop(inside).sum() < coverage * box.w * box.h:
             continue
         if repair:
             _recover_strokes(inside, plane, core)
@@ -689,6 +693,8 @@ def _paper(rgb, box, *, heading=False):
         count = np.count_nonzero(ink)
         if not 0.02 * box.w * box.h < count < 0.39 * w * h:
             continue
+        if shared:
+            return inside, ink, x, y
         # Do not place a caption over a neighbor sharing the same open field.
         stop = _stop_before_rule(ink, core)
         if stop is not None:
@@ -830,6 +836,153 @@ def _neutral_room(rgb, inside, local, room, x, y):
     return alt if alt and alt.w * alt.h >= 0.48 * room.w * room.h else room
 
 
+def _bounded_tint(rgb, mask, x, y):
+    for plane, shape, left, top in (
+        (rgb, mask, x, y),
+        (rgb.transpose(1, 0, 2), mask.T, y, x),
+    ):
+        h, w = shape.shape
+        rows = np.linspace(h // 8, h - 1 - h // 8, 16, dtype=int)
+        band = shape[rows]
+        first = band.argmax(1) + left
+        last = w - 1 - band[:, ::-1].argmax(1) + left
+        points = np.r_[first, last]
+        valid = (points > 1) & (points < plane.shape[1] - 2)
+        if not valid.any():
+            continue
+        rows = np.tile(rows, 2)[valid] + top
+        points = points[valid]
+        # Use the strongest jump across the antialiased stroke rather
+        # than comparing two distant pixels on either side of a hairline.
+        strip = plane[rows[:, None], points[:, None] + np.arange(-2, 3)].astype(np.int16)
+        change = np.ptp(strip, axis=1).max(axis=1)
+        if np.mean(change > 24) < 0.45:
+            return False
+    return True
+
+
+def _shaded(rgb, box, window, core, color):
+    """Find strokes separately from the contour on a multitone fill.
+
+    A diagonal highlight can have almost the same contrast as the ink.
+    A broad colour band must enclose the entire detection with a margin.
+    Preserve the stricter contour path when the text touches an edge.
+    """
+    height, width = rgb.shape[:2]
+    sample = window.crop(rgb)
+    near = cv2.inRange(sample, color - 94, color + 94)
+    # A neutral border or page can sit within the broad range. Retain
+    # overexposed highlights where the colour channels clip together.
+    r, g, b = cv2.split(sample)
+    peak = cv2.max(r, cv2.max(g, b))
+    saturation = peak - cv2.min(r, cv2.min(g, b))
+    near[(peak < 216) & (saturation < max(18, 0.32 * np.ptp(color)))] = 0
+    found = _interior(near, core, window, width, height, False)
+    if not found:
+        return None
+    inside, plane, x, y = found
+    h, w = inside.shape
+    anchor = balloons._offset(box, -x, -y)
+    if (
+        min(anchor.x1, anchor.y1, w - anchor.x2, h - anchor.y2) < 3
+        or w * h > 12 * box.w * box.h
+        or anchor.pad(3, w, h).crop(inside).mean() < 0.998
+        or not _bounded_tint(rgb, inside, x, y)
+    ):
+        return None
+    # A stroke is narrow in at least one direction. Thick glyphs can
+    # also have a solid core outside the colour band, even on dark paper.
+    region = rgb[y : y + h, x : x + w]
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    bright = cv2.morphologyEx(region, cv2.MORPH_TOPHAT, kernel)
+    dark = cv2.morphologyEx(region, cv2.MORPH_BLACKHAT, kernel)
+    detail = cv2.max(bright, dark).max(axis=2)
+    interior = cv2.erode(inside, np.ones((7, 7), np.uint8), borderValue=0) != 0
+    ink = ((detail >= 32) | (plane == 0)) & interior
+    # Require the prominent strokes to belong to this detection before
+    # lowering the threshold locally to include lighter strokes within it.
+    owner = anchor.pad(max(4, min(10, box.w // 8)), w, h)
+    count = ink.sum()
+    if not 0.015 * box.w * box.h < count < 0.37 * w * h or owner.crop(ink).sum() < 0.90 * count:
+        return None
+    signal = anchor.crop(detail)
+    threshold = np.clip(0.24 * np.percentile(signal, 94), 12, 32)
+    if threshold < 32:
+        anchor.crop(ink)[:] |= (signal >= threshold) & anchor.crop(interior)
+    return inside, ink, x, y
+
+
+def _tinted(rgb, box, *, shared=False, shaded_only=False):
+    """Find a bounded fill by colour, independent of the luminance of its ink."""
+    height, width = rgb.shape[:2]
+    if min(box.w, box.h) < 7 or max(box.w, box.h) > 900:
+        return None
+    sample = box.crop(rgb)[:: max(1, box.h // 64), :: max(1, box.w // 64)].reshape(-1, 3)
+    color = np.median(sample, axis=0)
+    if color.min() > 237 or color.max() < 18:
+        return None
+    distance = np.max(np.abs(sample - color), axis=1)
+    spread, contrast = np.percentile(distance, (50, 96))
+    window = box.pad(max(85, min(260, round(1.4 * max(box.w, box.h)))), width, height)
+    if window.w * window.h > 900_000:
+        return None
+    core = balloons._offset(box, -window.x1, -window.y1)
+    if not shared and np.ptp(color) >= 34 and spread <= 58 and contrast >= 50:
+        field = _shaded(rgb, box, window, core, np.rint(color))
+        if field is not None:
+            return field
+    if shaded_only or spread > 37 or contrast < max(39, spread * 2):
+        return None
+    # Allow a gradient but keep a dark outline distinct from a deep tint.
+    tolerance = min(72, max(26, 2.3 * spread + 14), max(18, color.max() * 0.45))
+    near = cv2.inRange(window.crop(rgb), color - tolerance, color + tolerance)
+    found = _interior(near, core, window, width, height, False)
+    if not found and shared:
+        # Dense text in two diagonal lobes can leave little connected fill.
+        # Verify the retraced interior against the original colour and rim.
+        found = _interior(near, core, window, width, height, True)
+    if not found:
+        return None
+    inside, plane, x, y = found
+    h, w = inside.shape
+    anchor = balloons._offset(box, -x, -y).pad(0, w, h)
+    if anchor.w <= 0 or anchor.h <= 0 or anchor.crop(inside).sum() < 0.75 * box.w * box.h:
+        return None
+    # A search tolerance can carve a fictitious rectangle out of a smooth
+    # gradient. Check for a physical colour edge across both axes, so a
+    # sound effect over dark artwork is not promoted to dialogue.
+    if not _bounded_tint(rgb, inside, x, y):
+        return None
+    # A printed stroke can meet the rim in a downsampled image. Only
+    # bridge small inward dents inside the detection, with a pixel of
+    # clearance from the convex envelope. Never bridge a balloon waist.
+    if not shared and not anchor.crop(inside).all():
+        hull = cv2.convexHull(cv2.findNonZero(inside))
+        envelope = cv2.fillConvexPoly(np.zeros_like(inside), hull, 1)
+        if envelope.sum() <= 1.10 * inside.sum():
+            safe = cv2.erode(envelope, np.ones((3, 3), np.uint8), borderValue=0)
+            core = anchor.pad(1, w, h)
+            # The outside shoulders of a stepped bubble can lie within
+            # its convex hull as well. Reject any pocket extending much
+            # beyond the OCR anchor, even if the total missing area is small.
+            holes = safe & (inside == 0)
+            n, labels, stats, _ = cv2.connectedComponentsWithStats(holes)
+            votes = np.bincount(core.crop(labels).ravel(), minlength=n)
+            sizes = stats[:, cv2.CC_STAT_AREA]
+            keep = (votes >= 0.90 * sizes) & (sizes <= 0.055 * w * h)
+            keep[0] = False
+            inside[keep[labels]] = 1
+    ink = (inside > 0) & (plane == 0)
+    if not 0.015 * box.w * box.h < ink.sum() < 0.37 * w * h:
+        return None
+    # Holes in a panel, or the lettering in a neighbouring lobe, must not
+    # be silently attributed to this detection.
+    owner = anchor.pad(max(4, min(10, box.w // 8)), w, h)
+    if not shared and owner.crop(ink).sum() < 0.91 * ink.sum():
+        return None
+    return inside, ink, x, y
+
+
 def typeset(rgb: np.ndarray, group: Bubble) -> tuple[Box | None, PaperMask | None]:
     """Return an independent layout rectangle and an optional verified eraser mask."""
     box = group.box
@@ -839,17 +992,36 @@ def typeset(rgb: np.ndarray, group: Bubble) -> tuple[Box | None, PaperMask | Non
         and group.score >= 0.90
         and box.w >= max(65, 2.6 * box.h)
     )
+    paired = group.paper_slice is not None and group.bubble_box is not None
+    tinted = paired
     found = group.paper_slice or _paper(rgb, box, heading=heading)
+    if not found:
+        found = _tinted(rgb, box)
+        tinted = found is not None
     if not found:
         return None, None
     inside, ink, x, y = found
     local = balloons._offset(box, -x, -y)
-    room = _inscribe(inside, local)
-    if room is None:
+    if (
+        tinted
+        and not paired
+        and group.orientation == "horizontal"
+        and len(group.lines) == 1
+        and max(-local.x1, local.x2 - inside.shape[1]) > max(4, 0.14 * box.h)
+    ):
+        # A brick or a strip between panel lines can resemble tinted
+        # paper. If it would cut off the end of one detected line, leave
+        # the full caption to the outside-text eraser instead.
         return None, None
-    if group.paper_slice:
-        room = _neutral_room(rgb, inside, local, room, x, y)
-    room = balloons._offset(room, x, y)
+    if paired:
+        room = group.bubble_box
+    else:
+        room = _inscribe(inside, local)
+        if room is None:
+            return None, None
+        if group.paper_slice:
+            room = _neutral_room(rgb, inside, local, room, x, y)
+        room = balloons._offset(room, x, y)
     if min(room.x2, box.x2) <= max(room.x1, box.x1) or min(room.y2, box.y2) <= max(room.y1, box.y1):
         return None, None
     # Only strokes attributed to the detected group may be removed. Exclude
@@ -860,7 +1032,7 @@ def typeset(rgb: np.ndarray, group: Bubble) -> tuple[Box | None, PaperMask | Non
     if group.orientation == "vertical" and (box.h >= 2 * box.w or box.w < 0.37 * w):
         owned = owned._replace(y2=min(h, local.y2 + min(box.w + 3, h // 4)))
     marks = _terminal_marks(ink, local.pad(0, w, h)) if group.orientation == "horizontal" else 0
-    if marks:
+    if marks or paired:
         mask[:] = ink
     else:
         owned.crop(mask)[:] = owned.crop(ink)
@@ -882,19 +1054,26 @@ def typeset(rgb: np.ndarray, group: Bubble) -> tuple[Box | None, PaperMask | Non
     if not mask.any():
         return room, None
     margin = cv2.dilate(mask, np.ones((5, 5), np.uint8)) & inside
-    # Localized white or black speech paper only. A textured grid, a gradient
-    # and a pastel panel still go through the regular background blender.
+    # Neutral interiors keep the existing strict white/black fill contract.
     surface = rgb[y : y + h, x : x + w][(inside != 0) & (margin == 0)]
     if len(surface) < 0.30 * w * h:
         return room, None
     color = np.median(surface, axis=0).astype(int)
-    if (
-        not (color.min() >= 241 or color.max() <= 14)
-        or np.mean(np.max(np.abs(surface - color), axis=1) <= 6) < 0.88
-    ):
+    flat = np.mean(np.max(np.abs(surface - color), axis=1) <= 6) >= 0.88
+    if not tinted and (not (color.min() >= 241 or color.max() <= 14) or not flat):
         return room, None
     bounds = balloons._offset(balloons._bounds(mask, 0, w), x, y)
-    return room, PaperMask(bounds, margin, inside, x, y, color, marks)
+    field = None
+    if tinted and not flat:
+        # Reconstruct shading only from the verified interior. A sample
+        # across the outline would pull the surrounding artwork into the fill.
+        known = ((inside != 0) & (margin == 0)).astype(np.float32)
+        region = rgb[y : y + h, x : x + w]
+        field = bg_blender.spread_color(region, known)
+        field = np.rint(field).clip(0, 255).astype(np.uint8)
+        if not paired and owned.crop(inside).mean() < 0.998:
+            field = bg_blender.refine_shading(region, inside, margin, field)
+    return room, PaperMask(bounds, margin, inside, x, y, color, marks, field)
 
 
 def clip_label(box: Box, text: Box, regions, *, stacked=False):
@@ -983,15 +1162,29 @@ def dark_sign(rgb, box, text, regions):
     return room, alpha, color
 
 
-def eraser(data: PaperMask, box: Box, complex_bg: bool):
+def eraser(data: PaperMask, box: Box, complex_bg: bool, *, rgb=None):
     """Align a verified stroke mask to the source box. Keep solid paper cheap."""
-    _, mask, inside, x, y, color, _ = data
+    _, mask, inside, x, y, color, _, field = data
     h, w = mask.shape
     local = balloons._offset(box, -x, -y)
-    if not complex_bg and local.pad(0, w, h) == local and local.crop(inside).all():
+    if (
+        field is None
+        and not complex_bg
+        and local.pad(0, w, h) == local
+        and local.crop(inside).all()
+    ):
         return None
     clipped = local.pad(0, w, h)
     target = balloons._offset(clipped, -local.x1, -local.y1)
     alpha = np.zeros((box.h, box.w), np.uint8)
     target.crop(alpha)[:] = clipped.crop(mask) * 255
-    return alpha, color
+    fill = color
+    if field is not None:
+        fill = np.empty((*alpha.shape, 3), np.uint8)
+        fill[:] = color
+        target.crop(fill)[:] = clipped.crop(field)
+    if rgb is not None and color.max() <= 165 and alpha.size <= 170_000:
+        surface = np.zeros_like(alpha)
+        target.crop(surface)[:] = clipped.crop(inside)
+        fill = scene_edge.close_light_strokes(box.crop(rgb), surface, alpha, color, fill)
+    return alpha, fill

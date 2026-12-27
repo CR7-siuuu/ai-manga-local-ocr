@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from app.ocr.detector import Box, Detection
+from app.ocr.effects import direct_hint
 from app.ocr.labels import exclude_tails
 from app.schemas import Direction, Orientation
 
@@ -27,6 +28,9 @@ class Bubble:
     paper_slice: tuple[np.ndarray, np.ndarray, int, int] | None = field(
         default=None, compare=False, repr=False
     )
+
+    # Set only by a second, glyph-wise upright Latin reading.
+    display_sound: bool = field(default=False, compare=False)
 
     @property
     def score(self) -> float:
@@ -287,6 +291,9 @@ def merge_detections(
 
 
 def is_sfx(bubble: Bubble, text: str, confidence: float, complex_bg: bool) -> bool:
+    hint = direct_hint(text, confidence)
+    if hint is not None:
+        return hint
     if not complex_bg or len(bubble.lines) != 1:
         return False
     letters = "".join(c for c in text if c.isalnum())

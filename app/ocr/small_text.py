@@ -265,6 +265,23 @@ def refine(
     return remaining, separate
 
 
+def waveform(rgb: np.ndarray, box: Box) -> bool:
+    """An isolated graph has a single thin trace across the entire detection."""
+    if not (14 <= box.h <= 155 and 3.5 * box.h < box.w <= 2300):
+        return False
+    gray = cv2.cvtColor(box.crop(rgb), cv2.COLOR_RGB2GRAY)
+    if np.mean(gray > 217) < 0.69:
+        return False
+    stroke = gray < 182
+    if stroke.mean() > 0.18 or stroke.any(axis=0).mean() < 0.98:
+        return False
+    runs = ((~stroke[:-1]) & stroke[1:]).sum(axis=0) + stroke[0]
+    if np.mean(runs == 1) < 0.96:
+        return False
+    _, _, stats, _ = cv2.connectedComponentsWithStats(stroke.astype(np.uint8))
+    return bool(np.any((stats[1:, 2] >= 0.95 * box.w) & (stats[1:, 3] >= 0.47 * box.h)))
+
+
 def unlikely_reading(rgb: np.ndarray, box: Box, text: str, confidence: float) -> bool:
     """Reject uncertain artwork fragments, never a verified speech balloon."""
     letters = sum(c.isalnum() for c in text)

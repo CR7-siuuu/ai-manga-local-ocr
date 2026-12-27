@@ -82,6 +82,10 @@ def fit():
                 features.append(c.features)
                 targets.append(correct(ink, truth, c.axis, c.cut))
                 weights.append(1 / len(options))
+    return fit_linear(features, targets, weights)
+
+
+def fit_linear(features, targets, weights):
     x, y, wt = np.array(features), np.array(targets, float), np.array(weights)
     for target in (0, 1):
         wt[y == target] *= len(wt) * 0.5 / wt[y == target].sum()

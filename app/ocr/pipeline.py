@@ -17,8 +17,11 @@ from app.ocr import (
     balloons,
     bg_blender,
     captions,
+    contact,
+    joined_dialogue,
     paper,
     printed,
+    scene,
     slanted,
     small_text,
 )
@@ -26,7 +29,14 @@ from app.ocr.detector import Box, Detection, Detector
 from app.ocr.labels import column_frame
 from app.ocr.languages import READERS
 from app.ocr.merger import Bubble, is_sfx, merge_detections, sort_bubbles, split_columns
-from app.ocr.recognizer_ja import JapaneseRecognizer, reread_japanese
+from app.ocr.recognizer_ja import (
+    JapaneseRecognizer,
+    complete_vertical_date,
+    contrast_on_paper,
+    passage_bounds,
+    read_upright_passage,
+    reread_japanese,
+)
 from app.ocr.recognizer_ml import MultilingualRecognizer, page_script, script
 from app.ocr.runtime import Session
 from app.ocr.slicer import detect_page
@@ -67,6 +77,31 @@ def normalize(box: Box, width: int, height: int) -> list[int]:
     y1, y2 = bounds(box.y1, box.y2, height)
     x1, x2 = bounds(box.x1, box.x2, width)
     return [y1, x1, y2, x2]
+
+
+def _visible_room(room: Box | None, text: list[int], width: int, height: int):
+    """Discard only an unusable layout hint if rounding closes a narrow overlap."""
+    if room is not None:
+        t, l, b, r = normalize(room, width, height)
+        y, x, v, u = text
+        if min(v, b) > max(y, t) and min(u, r) > max(l, x):
+            return [t, l, b, r]
+    return None
+
+
+def _aligned_patch(box: Box, width: int, height: int) -> Box:
+    """Cover the stroke margin on the 0–1000 grid, snapped as in Canvas."""
+
+    def span(lo, hi, size):
+        if size <= 1000:
+            return lo, hi
+        start = (lo * 1000) // size
+        end = (hi * 1000 + size - 1) // size
+        return (start * size + 500) // 1000, (end * size + 500) // 1000
+
+    x1, x2 = span(box.x1, box.x2, width)
+    y1, y2 = span(box.y1, box.y2, height)
+    return Box(x1, y1, x2, y2)
 
 
 @dataclass
@@ -155,7 +190,7 @@ class Pipeline:
         vertical_page: bool,
         ms: dict,
         frame: Box | None = None,
-        ink: Box | None = None,
+        paper_mask: paper.PaperMask | None = None,
     ):
         box = bubble.box
         auto_column = lang == "auto" and bubble.orientation == "vertical"
@@ -212,13 +247,60 @@ class Pipeline:
             )
         else:
             crop_box = bubble.japanese_crop().pad(2, rgb.shape[1], rgb.shape[0])
+            ink = paper_mask.ink if paper_mask else None
             if ink is not None and ink.y2 > box.y2 + 3:
                 crop_box = crop_box.union(ink.pad(2, rgb.shape[1], rgb.shape[0]))
+        if bubble.paper_slice and bubble.bubble_box:
+            mask, _, x, y = bubble.paper_slice
+            h, w = mask.shape
+            crop_box = Box(
+                max(x, box.x1 - 2),
+                max(y, box.y1 - 2),
+                min(x + w, box.x2 + 2),
+                min(y + h, box.y2 + 2),
+            )
         crop = crop_box.crop(rgb)
-        text, score = self.ja.recognize(crop)
-        if score < 0.85:
+        if bubble.bubble_box and bubble.orientation == "vertical":
+            surface = None
+            if paper_mask and paper_mask.field is not None:
+                local = balloons._offset(crop_box, -paper_mask.x, -paper_mask.y)
+                h, w = paper_mask.interior.shape
+                if local.pad(0, w, h) == local and local.crop(paper_mask.interior).all():
+                    surface = local.crop(paper_mask.field)
+            crop = contrast_on_paper(crop, surface)
+        passage = None if frame else read_upright_passage(rgb, bubble, self.ja.recognize)
+        text, score = passage or self.ja.recognize(crop)
+        if not passage and score < 0.91:
             text, score = reread_japanese(rgb, bubble, text, score, self.ja.recognize)
         ms["japanese"] += (perf_counter() - start) * 1000
+        if (
+            not (frame or bubble.bubble_box or passage)
+            and bubble.orientation == "horizontal"
+            and len(bubble.lines) == 1
+            and 1.05 * box.h < box.w < 6 * box.h
+            and score < 0.88
+            and re.fullmatch(r"[\u3400-\u9fffぁ-ヺＡ-Ｚ]{2,6}", text)
+        ):
+            start = perf_counter()
+            confirmed = self.ml.confirm_kanji_label(box.crop(rgb), text)
+            ms["multilingual"] += (perf_counter() - start) * 1000
+            if confirmed:
+                text, score = confirmed
+            else:
+                # A shop sign or a free caption need not be axis aligned.
+                # Confirm with two narrow readings before changing a glyph.
+                line = bubble.lines[0]
+                angle = small_text.geometry(line)
+                if angle and 0.14 < abs(angle.slope) < 0.82 and line.box.w > 1.5 * angle.height:
+                    start = perf_counter()
+                    flat = small_text.straighten(rgb, line, angle, 0.97)
+                    other, certainty = self.ja.recognize(flat)
+                    if certainty > max(0.90, score + 0.06) and len(other) == len(text):
+                        tight = small_text.straighten(rgb, line, angle, 0.85)
+                        check, prob = self.ja.recognize(tight)
+                        if check == other and prob >= 0.90:
+                            text, score = other, min(certainty, prob)
+                    ms["japanese"] += (perf_counter() - start) * 1000
         if auto_column:
             start = perf_counter()
             alternative = self.ml.vertical_alternative(rgb, bubble, text, score)
@@ -285,6 +367,13 @@ class Pipeline:
             groups = balloon_recovery.short_replies(
                 rgb, groups, self.detector.detect, request.reading_direction, request.source_lang
             )
+        if request.merge_boxes:
+            groups = joined_dialogue.refine(
+                rgb, groups, bands, request.reading_direction, request.source_lang
+            )
+            groups = contact.separate(
+                rgb, groups, bands, request.reading_direction, request.source_lang
+            )
         printed_rows = {}
         vertical_page = sum(b.orientation == "vertical" for b in groups) > len(groups) / 2
         ms = {
@@ -299,10 +388,14 @@ class Pipeline:
         erased = []
         interiors = []
         labels = []
+        unframed = []
         if trace is not None:
             trace.groups = len(groups)
             trace.recognized = trace.skipped_sfx = 0
-        for bubble in groups:
+        consumed = set()
+        for group_no, bubble in enumerate(groups):
+            if group_no in consumed:
+                continue
             frame = None
             if (
                 not bubble.bubble_box
@@ -313,8 +406,23 @@ class Pipeline:
                 if frame is not None and bubble.orientation != "vertical":
                     bubble = Bubble(bubble.box, bubble.lines, "vertical")
             on_paper = bubble.box in bands
-            paper_mask = None
             if (
+                request.merge_boxes
+                and not (on_paper or frame)
+                and request.source_lang in ("ja", "zh-CN", "zh-TW", "auto")
+            ):
+                contact.recover_first_stroke(rgb, bubble)
+            if (
+                request.merge_boxes
+                and not (on_paper or frame or bubble.bubble_box)
+                and len(bubble.lines) == 1
+                and small_text.waveform(rgb, bubble.box)
+            ):
+                continue
+            paper_mask = None
+            if bubble.paper_slice and bubble.bubble_box and request.include_bg_info:
+                _, paper_mask = paper.typeset(rgb, bubble)
+            elif (
                 request.merge_boxes
                 and request.include_bg_info
                 and bubble.orientation == "vertical"
@@ -330,10 +438,33 @@ class Pipeline:
                 vertical_page,
                 ms,
                 frame,
-                paper_mask.ink if paper_mask else None,
+                paper_mask,
             )
             if not text:
                 continue
+            if (
+                request.merge_boxes
+                and lang == "ja"
+                and text.startswith("月")
+                and not (frame or bubble.bubble_box or on_paper or bubble.paper_slice)
+                and bubble.orientation == "vertical"
+                and len(bubble.lines) == 1
+            ):
+                check = perf_counter()
+                following = (
+                    (j, groups[j])
+                    for j in range(group_no + 1, len(groups))
+                    if j not in consumed and groups[j].box not in bands
+                )
+                date = complete_vertical_date(rgb, bubble.box, text, following, self.ja.recognize)
+                ms["japanese"] += (perf_counter() - check) * 1000
+                if date:
+                    other, combined, text, score = date
+                    consumed.add(other)
+                    bubble.box = combined
+                    bubble.lines = [Detection(combined, bubble.score)]
+                    if trace is not None:
+                        trace.groups -= 1
             if (
                 paragraphs
                 and score < 0.20
@@ -399,6 +530,12 @@ class Pipeline:
             thickness = min(bubble.box.w, bubble.box.h) if len(bubble.lines) == 1 else 0
             region = bubble.box
             if (
+                lang == "ja"
+                and bubble.orientation == "vertical"
+                and not (frame or bubble.bubble_box or on_paper)
+            ):
+                region = passage_bounds(rgb, bubble, groups)
+            if (
                 lang == "en"
                 and not on_paper
                 and bubble.orientation == "horizontal"
@@ -457,9 +594,18 @@ class Pipeline:
             bg = bg_blender.classify(rgb, box)
             clipped = None
             if paper_mask is not None and request.include_bg_patch:
-                clipped = paper.eraser(paper_mask, box, bg.kind == "complex")
-            candidate = not (on_paper or frame or bubble.bubble_box) and is_sfx(
-                bubble, text, confidence, bg.kind == "complex"
+                # A transparent contour cannot be rescaled by a few pixels
+                # on export without leaving strokes or covering the rim.
+                # Keep solid fills on their original, conservative bounds.
+                clipped = paper.eraser(paper_mask, box, bg.kind == "complex", rgb=rgb)
+                if clipped is not None and max(height, width) > 1000:
+                    aligned = _aligned_patch(box, width, height)
+                    if aligned != box:
+                        box = aligned
+                        clipped = paper.eraser(paper_mask, box, True, rgb=rgb)
+            candidate = (request.merge_boxes and bubble.display_sound and not on_paper) or (
+                not (on_paper or frame or bubble.bubble_box)
+                and is_sfx(bubble, text, confidence, bg.kind == "complex")
             )
             skip = request.skip_sfx and candidate
             patch = None
@@ -490,15 +636,22 @@ class Pipeline:
                         or bg.color not in ("#ffffff", "#fefefe", "#fdfdfd")
                     )
                 )
-                patch = bg_blender.make_patch(
-                    rgb,
-                    box,
-                    slope=slope,
-                    group=bubble if use_rows else None,
-                    prior=erased,
-                    lettering=lettering,
-                    inside_balloon=bubble.bubble_box is not None and bubble.erase_box == box,
-                )
+                if request.merge_boxes and not (
+                    frame or bubble.bubble_box or lettering or bubble.inclined_paragraph
+                ):
+                    # A later group may supply a foreground balloon or effect
+                    # to protect. Delay the eraser, preserving reading order.
+                    unframed.append((len(blocks), box, bubble, use_rows, slope, len(erased)))
+                else:
+                    patch = bg_blender.make_patch(
+                        rgb,
+                        box,
+                        slope=slope,
+                        group=bubble if use_rows else None,
+                        prior=erased,
+                        lettering=lettering,
+                        inside_balloon=bubble.bubble_box is not None and bubble.erase_box == box,
+                    )
                 erased.append(box)
             duration = (perf_counter() - bg_start) * 1000
             ms["background"] += duration
@@ -507,16 +660,15 @@ class Pipeline:
                     trace.skipped_sfx += 1
                 continue
             index = len(blocks)
+            normalized = normalize(box, width, height)
             blocks.append(
                 Block(
                     id=index,
                     reading_order=index,
                     text=text,
-                    box_2d=normalize(box, width, height),
+                    box_2d=normalized,
                     label_box_2d=normalize(frame, width, height) if frame else None,
-                    bubble_box_2d=normalize(bubble.bubble_box, width, height)
-                    if bubble.bubble_box
-                    else None,
+                    bubble_box_2d=_visible_room(bubble.bubble_box, normalized, width, height),
                     orientation=bubble.orientation,
                     confidence=confidence,
                     detected_lang=lang,
@@ -563,6 +715,28 @@ class Pipeline:
                 block.text_color = bg.text_color
                 block.bubble_box_2d = normalize(room, width, height)
             ms["background"] += (perf_counter() - bg_start) * 1000
+        if consumed:
+            groups = [b for j, b in enumerate(groups) if j not in consumed]
+        for index, box, bubble, use_rows, slope, prior in unframed:
+            block = blocks[index]
+            if block.bg_patch_base64:
+                continue
+            bg_start = perf_counter()
+            scene.erase(
+                block,
+                rgb,
+                box,
+                bubble,
+                interiors,
+                groups,
+                use_rows=use_rows,
+                slope=slope,
+                prior=erased[:prior],
+            )
+            duration = (perf_counter() - bg_start) * 1000
+            ms["background"] += duration
+            if trace is not None:
+                trace.backgrounds_ms[index] += duration
         if request.source_lang == "auto":
             page_script(blocks)
         if printed_rows:

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -264,10 +264,28 @@ def create_app(
         return await asyncio.to_thread(llm_bridge.list_models, request.base_url, request.api_key)
 
     @server.post("/llm/chat")
-    async def llm_chat(request: LLMChatRequest) -> dict:
-        return await asyncio.to_thread(
-            llm_bridge.chat, request.base_url, request.api_key, request.payload
-        )
+    async def llm_chat(request: LLMChatRequest, client: Request) -> dict:
+        # FastAPI has already consumed the JSON body. A closed browser fetch
+        # must also release the open LLM request, not just its response.
+        cancel = llm_bridge.ChatCancellation()
+
+        async def watch_client():
+            while (await client.receive())["type"] != "http.disconnect":
+                pass
+            cancel.cancel()
+
+        watcher = asyncio.create_task(watch_client())
+        try:
+            return await asyncio.to_thread(
+                llm_bridge.chat, request.base_url, request.api_key, request.payload, cancel
+            )
+        except asyncio.CancelledError:
+            cancel.cancel()
+            raise
+        finally:
+            watcher.cancel()
+            with suppress(asyncio.CancelledError):
+                await watcher
 
     return server
 

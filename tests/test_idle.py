@@ -30,7 +30,7 @@ def test_idle_unloads_and_resumes_without_download(monkeypatch):
 
     monkeypatch.setattr(main.ModelManager, "ensure", ensure)
     monkeypatch.setattr(main, "Pipeline", Pipeline)
-    app = main.create_app(Settings(device_mode="cpu"), idle_seconds=0.15)
+    app = main.create_app(Settings(device_mode="cpu", check_updates=False), idle_seconds=0.15)
     with TestClient(app) as client:
 
         def health():
@@ -67,7 +67,7 @@ def test_lazy_init_error_is_not_reported_as_ready(monkeypatch):
 
     monkeypatch.setattr(main.ModelManager, "ensure", lambda _: {})
     monkeypatch.setattr(main, "Pipeline", fail)
-    with TestClient(main.create_app(Settings(), idle_seconds=1)) as client:
+    with TestClient(main.create_app(Settings(check_updates=False), idle_seconds=1)) as client:
         assert client.post("/ocr", json={"image_base64": "x"}).status_code == 503
         health = client.get("/health").json()
         assert health["status"] == "error"
@@ -95,7 +95,7 @@ def test_isolated_worker_can_recover_from_unexpected_exit(monkeypatch):
     monkeypatch.setattr(main.ModelManager, "ensure", lambda _: {})
     monkeypatch.setattr(main, "DesktopWorker", Worker)
     monkeypatch.setattr("app.ocr.worker.DesktopWorker", Worker)
-    app = main.create_app(Settings(), idle_seconds=30, isolated=True)
+    app = main.create_app(Settings(check_updates=False), idle_seconds=30, isolated=True)
     with TestClient(app) as client:
         request = {"image_base64": "x"}
         assert client.post("/ocr", json=request).status_code == 503

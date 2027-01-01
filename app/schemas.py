@@ -36,6 +36,8 @@ Color = Annotated[str, Field(pattern="^#[0-9a-f]{6}$")]
 class Health(BaseModel):
     status: Literal["ok", "error"] = "ok"
     version: str = __version__
+    latest_version: str | None = None
+    update_available: bool = False
     device: Literal["cpu", "directml"]
     available_providers: list[str]
     engines: dict[str, str]
@@ -83,8 +85,6 @@ class Block(BaseModel):
     # Optional hint for a single row of printed text. Older clients can keep
     # using the black/white contrast fallback in text_color.
     print_ink: Color | None = Field(default=None, exclude_if=lambda v: v is None)
-    ink_color: Color | None = Field(default=None, exclude_if=lambda v: v is None)
-    outline_color: Color | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def validate_bounds(self) -> Self:

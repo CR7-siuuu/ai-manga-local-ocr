@@ -22,6 +22,22 @@ def test_source_defaults():
     assert Settings().models_dir == root / "models"
 
 
+def test_update_preferences(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    assert Settings.from_env(path).check_updates is True
+    save_user_config(path, {"check_updates": False})
+    assert Settings.from_env(path).check_updates is False
+    monkeypatch.setenv("OCR_CHECK_UPDATES", "1")
+    assert Settings.from_env(path).check_updates is True
+    save_user_config(path, {"check_updates": True})
+    for value in ("0", "false", " NO "):
+        monkeypatch.setenv("OCR_CHECK_UPDATES", value)
+        assert Settings.from_env(path).check_updates is False
+    path.write_text('{"check_updates": "false"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid check_updates"):
+        Settings.from_env(path)
+
+
 @pytest.mark.parametrize(
     "platform,subdir,variable",
     [
@@ -100,6 +116,9 @@ def test_priority_and_cli(tmp_path, monkeypatch):
         {"port": 3.5},
         {"device_mode": "cuda"},
         {"manga_ocr_precision": "fp16"},
+        {"check_updates": 0},
+        {"check_updates": "false"},
+        {"check_updates": None},
         [],
     ],
 )

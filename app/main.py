@@ -24,6 +24,7 @@ from app.schemas import (
     OCRRequest,
     OCRResponse,
 )
+from app.updater import UpdateChecker
 
 __all__ = ["app", "configure_logging", "create_app", "main"]
 log = logging.getLogger(__name__)
@@ -31,7 +32,11 @@ CLIENT = "ai-manga-translator"
 
 
 def create_app(
-    settings: Settings | None = None, *, idle_seconds: float = 0, isolated: bool = False
+    settings: Settings | None = None,
+    *,
+    idle_seconds: float = 0,
+    isolated: bool = False,
+    updater: UpdateChecker | None = None,
 ) -> FastAPI:
     """A positive timeout keeps the desktop server ready without pinning ONNX sessions."""
 
@@ -84,6 +89,9 @@ def create_app(
         server.state.failed = False
         server.state.queue = asyncio.Lock()
         server.state.loading = None
+        server.state.updater = updater or UpdateChecker()
+        if cfg.check_updates and not cfg.skip_model_init:
+            server.state.updater.check_async()
         if not cfg.skip_model_init:
             server.state.loading = asyncio.create_task(initialize(server, manager))
         try:
@@ -135,9 +143,12 @@ def create_app(
     def snapshot() -> Health:
         cfg = server.state.cfg
         pipeline = server.state.pipeline
+        info = server.state.updater.snapshot()
         selected = "cpu" if cfg.device_mode == "cpu" else auto_device("detector")
         return Health(
             status="error" if server.state.failed else "ok",
+            latest_version=info.latest_version,
+            update_available=info.update_available,
             device=pipeline.device if pipeline else server.state.last_device or selected,
             available_providers=server.state.providers,
             engines={

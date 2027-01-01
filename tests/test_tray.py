@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.request import ProxyHandler, build_opener
 
 import pytest
@@ -13,6 +14,7 @@ from app import __version__, tray
 from app.config import Settings, load_user_config, save_user_config
 from app.model_manager import ModelManager
 from app.tray import ManagedServer, TrayController, main, render_tray_icon
+from app.updater import RELEASES_LATEST_URL
 
 
 def free_port():
@@ -94,6 +96,7 @@ def test_switch_rebinds_same_port_and_preserves_settings(tmp_path):
     try:
         server = controller.server
         assert not wait_for_health(server)["models_ready"]
+        assert server.app.state.updater is controller.updater
         for mode in ("cpu", "directml", "auto"):
             prior = controller.server
             thread = prior.thread
@@ -101,6 +104,7 @@ def test_switch_rebinds_same_port_and_preserves_settings(tmp_path):
             assert not thread.is_alive() and prior is not controller.server
             assert controller.settings.device_mode == mode
             health = wait_for_health(controller.server)
+            assert controller.server.app.state.updater is controller.updater
             assert health["status"] == "ok" and health["download_progress"] == 0
             if mode == "cpu":
                 assert health["device"] == "cpu"
@@ -126,7 +130,7 @@ def test_quit_while_initializing(tmp_path, monkeypatch):
         return {}
 
     monkeypatch.setattr(ModelManager, "ensure", blocked)
-    server = ManagedServer(Settings(port=free_port(), models_dir=tmp_path))
+    server = ManagedServer(Settings(port=free_port(), models_dir=tmp_path, check_updates=False))
     server.start()
     try:
         assert started.wait(5)
@@ -142,7 +146,9 @@ def test_load_failure_reaches_tray(tmp_path, monkeypatch):
         raise OSError("offline")
 
     monkeypatch.setattr(ModelManager, "ensure", failed)
-    controller = TrayController(Settings(port=free_port(), models_dir=tmp_path))
+    controller = TrayController(
+        Settings(port=free_port(), models_dir=tmp_path, check_updates=False)
+    )
     controller.start()
     try:
         wait_for_health(controller.server)
@@ -203,7 +209,7 @@ def test_menu_actions_and_shutdown_order(tmp_path, monkeypatch):
             events.append("close icon")
 
     monkeypatch.setattr(pystray, "Icon", TestIcon)
-    cfg = Settings(data_dir=tmp_path, models_dir=tmp_path / "models")
+    cfg = Settings(data_dir=tmp_path, models_dir=tmp_path / "models", check_updates=False)
     tray.run_tray(TrayController(cfg))
     assert events == [
         "http://127.0.0.1:18420/health",
@@ -217,3 +223,111 @@ def test_menu_actions_and_shutdown_order(tmp_path, monkeypatch):
         "close icon",
     ]
     assert cfg.models_dir.is_dir()
+
+
+@pytest.fixture
+def update_tray(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYSTRAY_BACKEND", "dummy")
+    import pystray
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ManagedServer, "start", lambda self: None)
+    opened = []
+    monkeypatch.setattr(tray.webbrowser, "open", opened.append)
+
+    def run(*results, manual=False, korean=False, notifications=True):
+        fetch = Mock(side_effect=results)
+        monkeypatch.setattr("app.updater.fetch_latest_version", fetch)
+        monkeypatch.setattr(tray, "_korean_ui", lambda: korean)
+        controller = TrayController(Settings(data_dir=tmp_path, check_updates=not manual))
+        notices, menus = [], []
+
+        class TestIcon:
+            HAS_NOTIFICATION = notifications
+
+            def __init__(self, name, icon, title, menu):
+                self.menu = menu
+
+            def update_menu(self):
+                menus.append({item.text: item for item in self.menu})
+
+            def notify(self, message, title):
+                notices.append((message, list(menus[-1])))
+
+            def run(self, setup):
+                actions = {item.text: item for item in self.menu}
+                assert not self.menu.items[0].enabled
+                assert "Check for Updates" in actions
+                assert not any(name.startswith("Update Available") for name in actions)
+                if manual:
+                    for _ in results:
+                        actions["Check for Updates"](self)
+                    fetch.assert_not_called()  # The callbacks only enqueue commands.
+                else:
+                    controller.updater.check()
+                actions["Quit"](self)
+                setup(self)
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(pystray, "Icon", TestIcon)
+        tray.run_tray(controller)
+        assert fetch.call_count == len(results)
+        return notices, menus[-1], opened
+
+    return run
+
+
+def test_tray_update_once_per_version_across_restarts(tmp_path, update_tray):
+    marker = tmp_path / ".notified-update-version"
+    notices, actions, opened = update_tray("0.2.7")
+    label = "Update Available (v0.2.7)"
+    assert [message for message, _ in notices] == [
+        "Update available: v0.2.7. Open the tray menu to download."
+    ]
+    assert label in notices[0][1] and marker.read_text("utf-8") == "0.2.7"
+    assert not opened
+    actions[label](None)
+    assert opened == [RELEASES_LATEST_URL]
+    assert RELEASES_LATEST_URL == "https://github.com/CR7-siuuu/ai-manga-local-ocr/releases/latest"
+    notices, actions, _ = update_tray("0.2.7")
+    assert not notices and label in actions
+    notices, _, _ = update_tray("0.3.0", korean=True)
+    assert [message for message, _ in notices] == [
+        "새 버전 v0.3.0가 있습니다. 트레이 메뉴에서 다운로드할 수 있습니다."
+    ]
+    assert marker.read_text("utf-8") == "0.3.0"
+
+
+def test_tray_silent_when_offline_current_or_notifications_unavailable(tmp_path, update_tray):
+    for result in (TimeoutError(), "0.2.6", "0.2.5"):
+        notices, actions, opened = update_tray(result)
+        assert not notices and not opened
+        assert not any(name.startswith("Update Available") for name in actions)
+    notices, actions, _ = update_tray("0.2.7", notifications=False)
+    assert not notices and "Update Available (v0.2.7)" in actions
+    assert not (tmp_path / ".notified-update-version").exists()
+
+
+@pytest.mark.parametrize("korean", [False, True])
+def test_manual_checks_bypass_cache_and_always_report_result(update_tray, korean):
+    notices, actions, opened = update_tray(
+        "0.2.6", "0.2.7", "0.2.7", OSError("offline"), manual=True, korean=korean
+    )
+    current = "최신 버전(v0.2.6)을 사용 중입니다." if korean else "You are up to date (v0.2.6)."
+    available = (
+        "새 버전 v0.2.7가 있습니다. 트레이 메뉴에서 다운로드할 수 있습니다."
+        if korean
+        else "Update available: v0.2.7. Open the tray menu to download."
+    )
+    failed = (
+        "업데이트를 확인할 수 없습니다. 인터넷 연결을 확인하세요."
+        if korean
+        else "Could not check for updates. Check your internet connection."
+    )
+    assert [message for message, _ in notices] == [current, available, available, failed]
+    label = "Update Available (v0.2.7)"
+    assert label not in notices[0][1] and label in notices[1][1]
+    assert label in actions and not opened
+    assert not update_tray("0.2.7")[0]

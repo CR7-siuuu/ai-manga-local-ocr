@@ -8,9 +8,8 @@ import cv2
 import numpy as np
 
 from app.ocr import captions, slanted, small_text
-from app.ocr.detector import Box, Detection
+from app.ocr.detector import Box
 from app.ocr.merger import Bubble
-from app.ocr.text_color import TextStyle, extract_text_style
 
 
 @dataclass(frozen=True)
@@ -18,28 +17,6 @@ class Background:
     kind: Literal["solid", "complex"]
     color: str
     text_color: str
-
-
-def sample_style(
-    rgb: np.ndarray,
-    box: Box,
-    lines: list[Detection],
-    clean: np.ndarray | str,
-    alpha: np.ndarray | None = None,
-) -> TextStyle:
-    """Use the eraser's native RGB surface, before compositing or WebP encoding."""
-    original = box.crop(rgb)
-    if isinstance(clean, str):
-        clean = np.frombuffer(bytes.fromhex(clean[1:]), np.uint8)
-    surface = np.asarray(clean, dtype=np.uint8)
-    solid = surface if surface.ndim == 1 else None
-    local = [
-        Box(x - box.x1, y - box.y1, r - box.x1, b - box.y1)
-        for x, y, r, b in (line.box for line in lines)
-    ]
-    if solid is not None:
-        surface = np.full_like(original, solid)
-    return extract_text_style(original, surface, alpha, local, solid)
 
 
 def contrast_color(rgb) -> str:
@@ -205,14 +182,6 @@ def _ink(lab, outside, short):
     # A white keyline can be common in the outer art and therefore absent
     # from the new colors above. Grow only into a continuous bright rim.
     if cv2.countNonZero(mask) and np.mean(luma[mask != 0] > 212) < 0.2:
-        # White fill can match a light patch of the surrounding art. Recover
-        # only bright islands enclosed by the new, dark strokes. Otherwise
-        # their pixels become donors and the repair leaves white lettering.
-        bright = cv2.inRange(lab, (248, 121, 121), (255, 135, 135))
-        if mask.size <= 600_000 and cv2.countNonZero(bright) and np.median(luma[mask != 0]) < 85:
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            enclosed = cv2.drawContours(np.zeros_like(mask), contours, -1, 255, cv2.FILLED)
-            mask |= bright & enclosed
         white = cv2.inRange(lab, (198, 103, 103), (255, 153, 153))
         near = cv2.subtract(cv2.dilate(mask, None, iterations=3), mask)
         if cv2.countNonZero(near & white) > 0.45 * cv2.countNonZero(near):
@@ -270,9 +239,9 @@ def _balloon_ink(roi, outside):
     return None, None
 
 
-def _letter_mask(roi, outside, short, surface, *, try_paper=True):
+def _letter_mask(roi, outside, short, surface):
     seed, paper = None, None
-    if surface is None and try_paper:
+    if surface is None:
         seed, paper = _balloon_ink(roi, outside)
     if seed is None:
         lab = cv2.cvtColor(roi, cv2.COLOR_RGB2LAB)
@@ -308,10 +277,6 @@ def _letter_mask(roi, outside, short, surface, *, try_paper=True):
     keep = (external <= 1) & (area >= minimum)
     keep &= area < (outside.size - outside.sum()) * 0.8
     keep[0] = False
-    if paper is not None and not keep.any() and np.ptp(paper) > 24 and seed.size <= 600_000:
-        # A repeating coloured texture can look like tinted paper until all
-        # its strokes connect to the rim. Retry with the rim palette excluded.
-        return _letter_mask(roi, outside, short, surface, try_paper=False)
     radius = min(3, max(1, round(short * 0.035)))
     size = 2 * radius + 1
     brush = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))

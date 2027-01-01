@@ -24,6 +24,7 @@ from app.cli import parse_args, startup_settings
 from app.config import APP_NAME, Device, Settings, load_user_config, save_user_config
 from app.schemas import Health
 from app.startup import is_startup_enabled, set_startup_enabled
+from app.updater import RELEASES_LATEST_URL, UpdateChecker, UpdateInfo
 
 log = logging.getLogger(__name__)
 TITLE = "AI Manga Local OCR"
@@ -59,8 +60,9 @@ def render_tray_icon(state: State, size: int = 64) -> Image.Image:
 class ManagedServer:
     """Own the listening socket and a single Uvicorn thread for one configuration."""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, updater: UpdateChecker | None = None):
         self.settings = settings
+        self.updater = updater
         self.host = "127.0.0.1" if settings.host == "localhost" else settings.host
         self.error = ""
         self.thread = None
@@ -80,7 +82,12 @@ class ManagedServer:
             sock.bind((self.host, self.settings.port))
             from app.main import create_app
 
-            self.app = create_app(self.settings, idle_seconds=180, isolated=sys.platform == "win32")
+            self.app = create_app(
+                self.settings,
+                idle_seconds=180,
+                isolated=sys.platform == "win32",
+                updater=self.updater,
+            )
             config = uvicorn.Config(
                 self.app,
                 host=self.host,
@@ -155,7 +162,9 @@ class TrayController:
 
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.server = ManagedServer(settings)
+        # Keep the same cache and any pending check across device switches.
+        self.updater = UpdateChecker()
+        self.server = ManagedServer(settings, self.updater)
 
     def start(self):
         try:
@@ -189,7 +198,7 @@ class TrayController:
         save_user_config(path, {**load_user_config(path), "device_mode": mode})
         self.stop()
         self.settings = settings
-        self.server = ManagedServer(settings)
+        self.server = ManagedServer(settings, self.updater)
         self.start()
 
     def stop(self):
@@ -201,6 +210,14 @@ def _open_path(path: Path):
         os.startfile(path)
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+
+
+def _korean_ui() -> bool:
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x12
 
 
 def run_tray(controller: TrayController) -> None:
@@ -215,9 +232,15 @@ def run_tray(controller: TrayController) -> None:
         def dispatch(fn, *args):
             fn(*args)
 
-    commands: Queue[Device | None] = Queue()
+    commands: Queue[Device | Literal["check_updates"] | None] = Queue()
     settings = controller.settings
     status = controller.status()
+    update_info = UpdateInfo()
+    update_marker = settings.data_dir / ".notified-update-version"
+    try:
+        notified_version = update_marker.read_text("utf-8").strip()
+    except (OSError, UnicodeError):
+        notified_version = None
 
     def open_models():
         settings.models_dir.mkdir(parents=True, exist_ok=True)
@@ -288,6 +311,12 @@ def run_tray(controller: TrayController) -> None:
             checked=launch_checked,
             visible=launcher.supported(),
         ),
+        MenuItem(
+            lambda _: f"Update Available (v{update_info.latest_version})",
+            lambda: webbrowser.open(RELEASES_LATEST_URL),
+            visible=lambda _: update_info.update_available,
+        ),
+        MenuItem("Check for Updates", lambda: commands.put("check_updates")),
         Menu.SEPARATOR,
         MenuItem("Quit", lambda: commands.put(None)),
     )
@@ -309,13 +338,10 @@ def run_tray(controller: TrayController) -> None:
         try:
             if marker.exists() or (startup_checked(None) and launch_checked(None)):
                 return
-            import ctypes
-
-            korean = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x12
             message = (
                 "트레이 아이콘을 우클릭하세요. 로그인 때 OCR을 켜려면 Start with Windows, "
                 "브라우저에서 OCR과 Ollama를 실행하려면 Enable browser launch를 선택하세요."
-                if korean
+                if _korean_ui()
                 else "Right-click the tray icon. Choose Start with Windows to run OCR at sign-in "
                 "or Enable browser launch to let browser links start OCR and Ollama."
             )
@@ -323,6 +349,41 @@ def run_tray(controller: TrayController) -> None:
                 marker.touch()
         except OSError:
             log.warning("Could not save startup notice", exc_info=True)
+
+    def show_update(info: UpdateInfo, manual: bool = False):
+        nonlocal update_info, notified_version
+        update_info = info
+        icon.update_menu()
+        if info.error:
+            if manual:
+                notify(
+                    "업데이트를 확인할 수 없습니다. 인터넷 연결을 확인하세요."
+                    if _korean_ui()
+                    else "Could not check for updates. Check your internet connection."
+                )
+            return
+        if not info.update_available:
+            if manual:
+                notify(
+                    f"최신 버전(v{info.current_version})을 사용 중입니다."
+                    if _korean_ui()
+                    else f"You are up to date (v{info.current_version})."
+                )
+            return
+        version = info.latest_version
+        if not version or (not manual and version == notified_version):
+            return
+        message = (
+            f"새 버전 v{version}가 있습니다. 트레이 메뉴에서 다운로드할 수 있습니다."
+            if _korean_ui()
+            else f"Update available: v{version}. Open the tray menu to download."
+        )
+        if notify(message) and version != notified_version:
+            notified_version = version
+            try:
+                update_marker.write_text(version, encoding="utf-8")
+            except OSError:
+                log.debug("Could not save update notice")
 
     def update(current):
         nonlocal status
@@ -342,17 +403,26 @@ def run_tray(controller: TrayController) -> None:
             if not controller.server.error:
                 dispatch(first_run_notice)
             previous = None
+            previous_info = UpdateInfo()
             while True:
                 current = controller.status()
                 if current != previous:
                     dispatch(update, current)
                     previous = current
+                info = controller.updater.snapshot()
+                if info != previous_info:
+                    dispatch(show_update, info)
+                    previous_info = info
                 try:
                     mode = commands.get(timeout=0.6 if current.state == "loading" else 3)
                 except Empty:
                     continue
                 if mode is None:
                     break
+                if mode == "check_updates":
+                    previous_info = controller.updater.check(force=True)
+                    dispatch(show_update, previous_info, True)
+                    continue
                 try:
                     controller.switch_device(mode)
                     previous = None

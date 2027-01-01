@@ -32,6 +32,7 @@ weights/
 /benchmarks/samples/
 /benchmarks/output/
 /config.json
+/.notified-update-version
 /server.log*
 
 # Environment & IDE

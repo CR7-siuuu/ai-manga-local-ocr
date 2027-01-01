@@ -49,6 +49,8 @@ def _validate(data: dict) -> None:
         raise ValueError("Invalid models_dir")
     if "allow_dev_extensions" in data and type(data["allow_dev_extensions"]) is not bool:
         raise ValueError("Invalid allow_dev_extensions")
+    if "check_updates" in data and type(data["check_updates"]) is not bool:
+        raise ValueError("Invalid check_updates")
     ids = data.get("allowed_extension_ids", [])
     if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
         raise ValueError("Expected an array of allowed_extension_ids")
@@ -96,6 +98,7 @@ class Settings:
     data_dir: Path = field(default_factory=default_data_dir)
     skip_model_init: bool = False
     config_path: Path | None = None
+    check_updates: bool = True
 
     def __post_init__(self):
         _validate(
@@ -104,6 +107,7 @@ class Settings:
                 "port": self.port,
                 "device_mode": self.device_mode,
                 "manga_ocr_precision": self.manga_ocr_precision,
+                "check_updates": self.check_updates,
             }
         )
         if not 0 <= self.overlap < self.slice_height:
@@ -138,6 +142,7 @@ class Settings:
         if isinstance(ids, str):
             ids = ids.split(",")
         dev = option("allow_dev_extensions", "OCR_ALLOW_DEV_EXTENSIONS", True)
+        updates = option("check_updates", "OCR_CHECK_UPDATES", cls.check_updates)
         return cls(
             host=option("host", "OCR_HOST", cls.host),
             port=int(option("port", "OCR_PORT", cls.port)),
@@ -149,6 +154,7 @@ class Settings:
             config_path=config_path,
             models_dir=Path(models).expanduser().resolve(),
             skip_model_init=str(skip).lower() in ("1", "true", "yes"),
+            check_updates=str(updates).strip().lower() not in ("0", "false", "no"),
             allowed_extension_ids=frozenset(i.strip() for i in ids if i.strip()),
             allow_dev_extensions=str(dev).lower() in ("1", "true", "yes"),
         )

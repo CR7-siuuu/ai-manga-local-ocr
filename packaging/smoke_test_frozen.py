@@ -84,6 +84,7 @@ def wait_for_server(process, port: int, full: bool) -> dict:
             time.sleep(0.2)
             continue
         assert health["status"] == "ok" and health["version"] == __version__, health
+        assert health["latest_version"] is None and health["update_available"] is False, health
         assert health["device"] in ("directml", "cpu") and "cpu" in health["available_providers"]
         assert health["device"] in health["available_providers"]
         if full and not health["models_ready"]:
@@ -193,6 +194,7 @@ def run(executable: Path, directory: Path, port: int, models: Path | None):
             if not ModelManager._valid(models / asset.name, asset):
                 raise ValueError(f"Missing or invalid cached model: {asset.name}")
         env["OCR_MODELS_DIR"] = str(models)
+        env["OCR_CHECK_UPDATES"] = "0"
         print(f"OCR_MODELS_DIR={models} (verified INT8 cache)")
     else:
         cmd.append("--skip-model-init")

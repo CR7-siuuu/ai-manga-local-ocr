@@ -10,7 +10,6 @@ import numpy as np
 from app.ocr.bg_blender import spread_color
 from app.ocr.detector import Box
 from app.ocr.merger import Bubble
-from app.ocr.text_color import TextStyle, extract_text_style
 
 # Bound the connected-component and float-pyramid workspaces per group.
 _MAX_AREA = 1_500_000
@@ -21,7 +20,6 @@ class PrintPatch:
     webp: str
     paper: str
     ink: str
-    style: TextStyle
 
 
 def _paper_sample(pixels):
@@ -153,7 +151,6 @@ def make_print_patches(rgb: np.ndarray, boxes: list[Box]) -> dict[Box, PrintPatc
     clean = np.rint(base).clip(0, 255).astype(np.uint8)
     result = {}
     for box, line in zip(boxes, lines, strict=True):
-        style = extract_text_style(line.crop(art), line.crop(clean), line.crop(mask))
         # Transparent WebP leaves all other pixels in the original photograph intact.
         patch = cv2.cvtColor(line.crop(clean), cv2.COLOR_RGB2BGRA)
         patch[:, :, 3] = line.crop(mask) * 255
@@ -169,6 +166,5 @@ def make_print_patches(rgb: np.ndarray, boxes: list[Box]) -> dict[Box, PrintPatc
             "data:image/webp;base64," + base64.b64encode(encoded).decode("ascii"),
             _hex(line.crop(clean)[::3, ::3].reshape(-1, 3)),
             _hex(line.crop(art)[core][::3]),
-            style,
         )
     return result

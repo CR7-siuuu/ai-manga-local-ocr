@@ -1,18 +1,32 @@
 import base64
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app import updater
 from app.config import Settings
 from app.main import ModelManager, Pipeline, create_app
 from benchmarks.generate_samples import SAMPLES, generate
 
 
+@pytest.fixture(scope="session", autouse=True)
+def prevent_live_update_checks():
+    # A background exception alone would be caught by UpdateChecker.
+    blocked = Mock(side_effect=AssertionError("Unexpected GitHub request"))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(updater, "build_opener", blocked)
+        yield
+    blocked.assert_not_called()
+
+
 @pytest.fixture(scope="session")
 def client():
-    settings = Settings(device_mode="cpu", models_dir=Settings.from_env().models_dir)
+    settings = Settings(
+        device_mode="cpu", models_dir=Settings.from_env().models_dir, check_updates=False
+    )
     with TestClient(create_app(settings)) as test_client:
         yield test_client
 
@@ -37,7 +51,8 @@ def api_client(request):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ModelManager, "ensure", ensure)
         patch.setattr(Pipeline, "__init__", init)
-        with TestClient(create_app(Settings(device_mode="cpu"))) as test_client:
+        settings = Settings(device_mode="cpu", check_updates=False)
+        with TestClient(create_app(settings)) as test_client:
             yield test_client
 
 

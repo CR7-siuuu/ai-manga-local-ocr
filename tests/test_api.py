@@ -1,5 +1,6 @@
 import base64
 import io
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,21 +11,61 @@ from app.config import OFFICIAL_ID, Settings
 from app.main import CLIENT, create_app
 from app.model_manager import ModelManager
 from app.schemas import Block, OCRRequest
+from app.updater import UpdateChecker
 
 ORIGIN = "chrome-extension://" + OFFICIAL_ID
 
 
 def test_skip_models_is_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(ModelManager, "ensure", lambda _: pytest.fail("cache or network access"))
+    monkeypatch.setattr(UpdateChecker, "check_async", lambda _: pytest.fail("update check"))
     models = tmp_path / "models"
     with TestClient(create_app(Settings(models_dir=models, skip_model_init=True))) as client:
         response = client.get("/health")
         assert response.status_code == 200
         health = response.json()
         assert health["status"] == "ok"
+        assert health["latest_version"] is None and health["update_available"] is False
         assert health["models_ready"] is False and health["download_progress"] == 0.0
         assert client.post("/ocr", json={"image_base64": "x"}).status_code == 503
     assert not models.exists()
+
+
+def test_health_reads_cached_update_without_waiting(monkeypatch):
+    started, release = Event(), Event()
+
+    def fetch():
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError
+        return "v0.2.7"
+
+    monkeypatch.setattr(ModelManager, "ensure", lambda _: {})
+    checker = UpdateChecker(fetcher=fetch)
+    server = create_app(Settings(device_mode="cpu"), idle_seconds=30, updater=checker)
+    with TestClient(server) as client:
+        try:
+            assert started.wait(2)
+            pending = client.get("/health").json()
+            assert pending["latest_version"] is None and pending["update_available"] is False
+        finally:
+            release.set()
+        assert checker.check().update_available
+        health = client.get("/health").json()
+        assert health["version"] == "0.2.6"
+        assert health["latest_version"] == "0.2.7" and health["update_available"] is True
+
+
+def test_check_updates_disabled_at_startup(tmp_path, monkeypatch):
+    monkeypatch.setattr(ModelManager, "ensure", lambda _: {})
+    monkeypatch.setattr(UpdateChecker, "check_async", lambda _: pytest.fail("update check"))
+    monkeypatch.delenv("OCR_SKIP_MODEL_INIT", raising=False)
+    monkeypatch.setenv("OCR_CHECK_UPDATES", "0")
+    cfg = Settings.from_env(tmp_path / "config.json")
+    assert not cfg.check_updates and not cfg.skip_model_init
+    with TestClient(create_app(cfg, idle_seconds=30)) as client:
+        health = client.get("/health").json()
+        assert health["latest_version"] is None and health["update_available"] is False
 
 
 def blank():
@@ -42,7 +83,7 @@ def test_health_ready(api_client):
     assert body.headers["access-control-allow-origin"] == ORIGIN
     data = body.json()
     assert data["status"] == "ok" and data["models_ready"]
-    assert data["download_progress"] == 1 and data["version"] == "0.2.5"
+    assert data["download_progress"] == 1 and data["version"] == "0.2.6"
     assert data["device"] == "cpu" and "cpu" in data["available_providers"]
     assert data["engines"] == {
         "detector": "paddleocr-det-v4",

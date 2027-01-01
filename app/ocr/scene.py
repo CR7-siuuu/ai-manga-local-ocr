@@ -220,11 +220,18 @@ def erase(block, rgb, box, group, interiors, neighbors, *, use_rows, slope, prio
                 local.crop(valid)[:] = False
                 fill = artwork.repair(rgb, box, group, protected, window, valid)
         if fill is None:
+            block.ink_color, block.outline_color = bg_blender.sample_style(
+                rgb, box, group.lines, clean, None if shield is None else ~shield
+            )
             block.bg_patch_base64 = bg_blender.encode_repair(
                 rgb, box, clean, lossless, prior, shield
             )
             return
-    bg, block.bg_patch_base64 = bg_blender.paper_patch(*fill)
+    alpha, color = fill
+    block.ink_color, block.outline_color = bg_blender.sample_style(
+        rgb, box, group.lines, color, alpha
+    )
+    bg, block.bg_patch_base64 = bg_blender.paper_patch(alpha, color)
     block.bg_color = bg.color
     block.text_color = bg.text_color
 

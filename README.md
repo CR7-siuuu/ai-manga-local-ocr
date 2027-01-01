@@ -2,6 +2,8 @@
 
 [AI Image & Manga Translator](https://chromewebstore.google.com/detail/ai-image-manga-translator/pcphipgeglfflbhmhdgdkfffkoiapoeb)용 로컬 OCR 서버입니다. PC에서 이미지 속 대사를 읽고 원문, 위치, 읽기 순서와 배경 정보를 확장 프로그램에 돌려줍니다. 모델을 받은 뒤에는 OCR이 오프라인으로 동작합니다. 번역에 필요한 네트워크 연결은 확장 프로그램에서 선택한 번역기에 따라 달라집니다.
 
+0.2.5에서는 원본 글자의 채움색(`ink_color`)과 외곽선 색(`outline_color`)을 배경 복원 전 무손실 픽셀에서 정밀 추출해 반환합니다. 확장 프로그램 4.0.8과 함께 사용하면 일반 이미지 번역·영역 캡처 번역·PNG 내보내기 모두 원문 색상과 외곽선을 그대로 살려 표시하며, 가독성이 낮을 때만 대비 외곽선이나 흑/백으로 안전하게 보정합니다. 추가 모델을 내려받을 필요는 없습니다.
+
 0.2.4에서는 말풍선 테두리를 따라 안쪽 대사와 바깥 글자를 분리합니다. 확장 프로그램 4.0.7과 함께 사용하면 효과음으로 판별한 부분은 원래 그림으로 남기고, 화면을 캡처하는 동안 진행 표시를 숨깁니다. 말풍선 밖의 글자는 주변 색과 인쇄 무늬를 이용해 지웁니다. 원문이 그림을 가렸거나 글씨와 선이 겹치면 잔상이 남을 수 있습니다. 추가 모델을 내려받을 필요는 없습니다.
 
 0.2.3은 위아래로 비스듬히 이어진 말풍선에서 가로로 쓰인 두 대사를 따로 읽고, 각각의 안쪽에 번역문을 배치합니다. 확장 프로그램 4.0.6에서 번역을 취소하거나 탭을 닫으면 해당 요청의 로컬 LLM 연결도 닫습니다. 다른 요청은 계속 처리됩니다.
@@ -49,7 +51,7 @@ ZIP과 체크섬을 같은 폴더에 두고 그 폴더에서 터미널을 여세
 **Windows PowerShell**에서 결과가 `True`인지 확인합니다.
 
 ```powershell
-$zip = "ai-manga-local-ocr-0.2.4-win-x64.zip"
+$zip = "ai-manga-local-ocr-0.2.5-win-x64.zip"
 $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
 (Get-FileHash -Algorithm SHA256 $zip).Hash -eq $expected
 ```
@@ -57,7 +59,7 @@ $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
 **macOS 터미널**에서 결과가 `OK`인지 확인합니다.
 
 ```sh
-shasum -a 256 -c ai-manga-local-ocr-0.2.4-macos-arm64.zip.sha256
+shasum -a 256 -c ai-manga-local-ocr-0.2.5-macos-arm64.zip.sha256
 ```
 
 ### 첫 실행 경고

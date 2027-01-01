@@ -40,6 +40,7 @@ from app.ocr.recognizer_ja import (
 from app.ocr.recognizer_ml import MultilingualRecognizer, page_script, script
 from app.ocr.runtime import Session
 from app.ocr.slicer import detect_page
+from app.ocr.text_color import TextStyle
 from app.schemas import Block, OCRRequest, OCRResponse
 
 
@@ -143,8 +144,8 @@ def _finish_printed_rows(rgb, rows, blocks, trace):
     """Share a single mask only across rows that survived OCR and filtering."""
     for band in rows.values():
         start = perf_counter()
-        patches = printed.make_print_patches(rgb, [box for _, box in band])
-        for index, box in band:
+        patches = printed.make_print_patches(rgb, [box for _, box, _ in band])
+        for index, box, lines in band:
             block = blocks[index]
             patch = patches.get(box)
             if patch is not None:
@@ -152,12 +153,21 @@ def _finish_printed_rows(rgb, rows, blocks, trace):
                 block.bg_patch_base64 = patch.webp
                 block.bg_color = patch.paper
                 block.print_ink = patch.ink
+                block.ink_color, block.outline_color = patch.style
                 block.text_color = bg_blender.contrast_color(tuple(bytes.fromhex(patch.paper[1:])))
             elif block.bg_type == "complex":
-                block.bg_patch_base64 = bg_blender.make_patch(rgb, box)
+                clean, lossless = bg_blender.restore_pixels(rgb, box)
+                block.ink_color, block.outline_color = bg_blender.sample_style(
+                    rgb, box, lines, clean
+                )
+                block.bg_patch_base64 = bg_blender.encode_repair(rgb, box, clean, lossless, ())
+            else:
+                block.ink_color, block.outline_color = bg_blender.sample_style(
+                    rgb, box, lines, block.bg_color
+                )
         if trace is not None:
             cost = (perf_counter() - start) * 1000 / len(band)
-            for index, _ in band:
+            for index, _, _ in band:
                 trace.backgrounds_ms[index] += cost
 
 
@@ -609,6 +619,7 @@ class Pipeline:
             )
             skip = request.skip_sfx and candidate
             patch = None
+            style = TextStyle()
             if on_paper:
                 # Snap to the same pixel boundaries the browser reconstructs.
                 y1, x1, y2, x2 = normalize(box, width, height)
@@ -618,8 +629,12 @@ class Pipeline:
                     round(x2 * width / 1000),
                     round(y2 * height / 1000),
                 )
-                printed_rows.setdefault(bands[bubble.box], []).append((len(blocks), frame))
+                printed_rows.setdefault(bands[bubble.box], []).append(
+                    (len(blocks), frame, bubble.lines)
+                )
             elif clipped is not None and not skip:
+                alpha, color = clipped
+                style = bg_blender.sample_style(rgb, box, bubble.lines, color, alpha)
                 bg, patch = bg_blender.paper_patch(*clipped)
                 erased.append(box)
             elif (
@@ -643,16 +658,20 @@ class Pipeline:
                     # to protect. Delay the eraser, preserving reading order.
                     unframed.append((len(blocks), box, bubble, use_rows, slope, len(erased)))
                 else:
-                    patch = bg_blender.make_patch(
+                    clean, lossless = bg_blender.restore_pixels(
                         rgb,
                         box,
                         slope=slope,
                         group=bubble if use_rows else None,
-                        prior=erased,
                         lettering=lettering,
                         inside_balloon=bubble.bubble_box is not None and bubble.erase_box == box,
                     )
+                    style = bg_blender.sample_style(rgb, box, bubble.lines, clean)
+                    patch = bg_blender.encode_repair(rgb, box, clean, lossless, erased)
                 erased.append(box)
+            elif request.include_bg_info and not skip:
+                # A metadata-only request needs no inpainting or image encoding.
+                style = bg_blender.sample_style(rgb, box, bubble.lines, bg.color)
             duration = (perf_counter() - bg_start) * 1000
             ms["background"] += duration
             if skip:
@@ -676,6 +695,8 @@ class Pipeline:
                     bg_type=bg.kind if request.include_bg_info else None,
                     bg_color=bg.color if request.include_bg_info else None,
                     text_color=bg.text_color if request.include_bg_info else None,
+                    ink_color=style.ink_color if request.include_bg_info else None,
+                    outline_color=style.outline_color if request.include_bg_info else None,
                     bg_patch_base64=patch,
                 )
             )
@@ -689,7 +710,7 @@ class Pipeline:
                     and not (frame or bubble.bubble_box or on_paper or lettering or skip)
                     and (bg.kind == "solid" or 2 <= len(bubble.lines) <= 8)
                 ):
-                    labels.append((blocks[-1], box, region))
+                    labels.append((blocks[-1], box, region, bubble.lines))
             if trace is not None:
                 trace.boxes.append(box)
                 trace.backgrounds_ms.append(duration)
@@ -697,7 +718,7 @@ class Pipeline:
             # Contact with another balloon is independent of reading order.
             # Clip the sign after both foreground and background are known.
             bg_start = perf_counter()
-            for block, box, source in labels:
+            for block, box, source, lines in labels:
                 if block.bg_type == "solid":
                     result = paper.clip_label(box, source, interiors)
                     if result is None:
@@ -709,6 +730,9 @@ class Pipeline:
                     if plate is None:
                         continue
                     room, alpha, color = plate
+                block.ink_color, block.outline_color = bg_blender.sample_style(
+                    rgb, box, lines, color, alpha
+                )
                 bg, block.bg_patch_base64 = bg_blender.paper_patch(alpha, color)
                 block.bg_type = bg.kind
                 block.bg_color = bg.color
@@ -748,3 +772,6 @@ class Pipeline:
             trace.raw = raw + [line for group in paragraphs for line in group.lines]
             trace.timings = ms
         return OCRResponse(blocks=blocks, elapsed_ms=round(ms["total"]))
+
+    # Both entry points run the same detector, readers and background processing.
+    process = run
